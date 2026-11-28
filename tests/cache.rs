@@ -56,6 +56,7 @@ fn state(app: &TestApp) -> hbfm::AppState {
         now_playing: app.now_playing.clone(),
         limits: Default::default(),
         lastfm: None,
+        mailer: None,
     }
 }
 

@@ -51,6 +51,7 @@ impl Clock for ManualClock {
 pub struct FakeLogin {
     users: Mutex<HashMap<(String, String), ProviderUser>>,
     down: Mutex<bool>,
+    existence: Mutex<HashMap<i64, Existence>>,
     calls: std::sync::atomic::AtomicUsize,
 }
 
@@ -72,8 +73,63 @@ impl FakeLogin {
     }
 }
 
+/// What the fake provider answers to a user lookup.
+#[derive(Clone, Copy)]
+pub enum Existence {
+    Exists,
+    Gone,
+    Error,
+}
+
+impl FakeLogin {
+    /// Answer for lookups of one provider id; unset ids exist.
+    pub fn set_existence(&self, provider_user_id: i64, e: Existence) {
+        self.existence.lock().unwrap().insert(provider_user_id, e);
+    }
+}
+
+/// Records every mail; can be told to fail.
+#[derive(Default)]
+pub struct FakeMailer {
+    sent: Mutex<Vec<(String, String, String)>>,
+    fail: Mutex<bool>,
+}
+
+impl FakeMailer {
+    pub fn set_failing(&self, fail: bool) {
+        *self.fail.lock().unwrap() = fail;
+    }
+
+    /// (to, subject, body) of every mail sent so far.
+    pub fn sent(&self) -> Vec<(String, String, String)> {
+        self.sent.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl hbfm::mail::Mailer for FakeMailer {
+    async fn send(&self, to: &str, subject: &str, body: &str) -> anyhow::Result<()> {
+        if *self.fail.lock().unwrap() {
+            anyhow::bail!("fake mailer is failing");
+        }
+        self.sent
+            .lock()
+            .unwrap()
+            .push((to.into(), subject.into(), body.into()));
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl LoginProvider for FakeLogin {
+    async fn user_exists(&self, provider_user_id: i64) -> Result<bool, LoginError> {
+        match self.existence.lock().unwrap().get(&provider_user_id) {
+            None | Some(Existence::Exists) => Ok(true),
+            Some(Existence::Gone) => Ok(false),
+            Some(Existence::Error) => Err(LoginError::Unreachable("fake error".into())),
+        }
+    }
+
     async fn authenticate(
         &self,
         login: &str,
@@ -239,6 +295,7 @@ pub struct TestApp {
     pub now_playing: NowPlaying,
     pub caches: Caches,
     pub lastfm: Arc<FakeLastfm>,
+    pub mailer: Arc<FakeMailer>,
     /// The state the router was built with.
     pub state: AppState,
     /// Peer address stamped on each request as `ConnectInfo`.
@@ -288,6 +345,7 @@ impl TestApp {
         let now_playing = NowPlaying::default();
         let caches = Caches::default();
         let lastfm = Arc::new(FakeLastfm::default());
+        let mailer = Arc::new(FakeMailer::default());
         let state = AppState {
             db: pool.clone(),
             config: Arc::new(config),
@@ -297,10 +355,12 @@ impl TestApp {
             now_playing: now_playing.clone(),
             limits,
             lastfm: Some(lastfm.clone()),
+            mailer: Some(mailer.clone()),
         };
         TestApp {
             router: hbfm::router(state.clone()),
             lastfm,
+            mailer,
             state,
             db: pool,
             clock,

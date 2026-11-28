@@ -65,12 +65,24 @@ async fn serve() -> anyhow::Result<()> {
     let bind = config.bind;
     let login = HttpLoginProvider::new(
         config.login_url.clone(),
+        config.login_user_url.clone(),
         config.login_secret_header.clone(),
         config.login_secret.clone(),
     );
     let lastfm = config.lastfm_api_key.clone().map(|key| {
         Arc::new(hbfm::lastfm::HttpLastfm::new(key, None)) as Arc<dyn hbfm::lastfm::LastfmSource>
     });
+    let mailer = match (&config.smtp_url, &config.mail_from) {
+        (Some(url), Some(from)) => {
+            Some(Arc::new(hbfm::mail::SmtpMailer::new(url, from)?) as Arc<dyn hbfm::mail::Mailer>)
+        }
+        _ => {
+            tracing::info!(
+                "HBFM_SMTP_URL or HBFM_MAIL_FROM is not set; notice emails are disabled"
+            );
+            None
+        }
+    };
     let state = AppState {
         db,
         config: Arc::new(config),
@@ -80,6 +92,7 @@ async fn serve() -> anyhow::Result<()> {
         now_playing: NowPlaying::default(),
         limits: Default::default(),
         lastfm,
+        mailer,
     };
     // Cancelled on shutdown once graceful shutdown is wired up.
     let shutdown = tokio_util::sync::CancellationToken::new();
@@ -88,6 +101,10 @@ async fn serve() -> anyhow::Result<()> {
     } else {
         tracing::info!("HBFM_LASTFM_API_KEY is not set; importing from Last.fm is disabled");
     }
+    tokio::spawn(hbfm::maintenance::run_daily(
+        state.clone(),
+        shutdown.clone(),
+    ));
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!("listening on {}", listener.local_addr()?);
     axum::serve(

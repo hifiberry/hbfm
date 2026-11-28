@@ -8,6 +8,7 @@ use wiremock::{
 fn provider(server: &MockServer) -> HttpLoginProvider {
     HttpLoginProvider::new(
         format!("{}/verify", server.uri()),
+        None,
         "X-Login-Secret".into(),
         "s3cret".into(),
     )
@@ -96,7 +97,12 @@ async fn http_provider_garbage_200_is_err() {
 
 #[tokio::test]
 async fn http_provider_unreachable_is_err_without_password() {
-    let p = HttpLoginProvider::new("http://127.0.0.1:1/verify".into(), "X-S".into(), "s".into());
+    let p = HttpLoginProvider::new(
+        "http://127.0.0.1:1/verify".into(),
+        None,
+        "X-S".into(),
+        "s".into(),
+    );
     let err = p.authenticate("ann", "hunter2").await.unwrap_err();
     assert!(!err.to_string().contains("hunter2"));
     assert!(!format!("{err:?}").contains("hunter2"));
@@ -124,6 +130,11 @@ async fn http_provider_sends_secret_header() {
 
 #[test]
 fn provider_debug_hides_secret() {
-    let p = HttpLoginProvider::new("http://x/verify".into(), "X-S".into(), "s3cret".into());
+    let p = HttpLoginProvider::new(
+        "http://x/verify".into(),
+        None,
+        "X-S".into(),
+        "s3cret".into(),
+    );
     assert!(!format!("{p:?}").contains("s3cret"));
 }

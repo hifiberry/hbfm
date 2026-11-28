@@ -42,17 +42,27 @@ pub trait LoginProvider: Send + Sync {
         login: &str,
         password: &str,
     ) -> Result<Option<ProviderUser>, LoginError>;
+
+    /// Does the hifiberry.com account still exist? `Err` means the provider
+    /// could not say; the caller must not treat that as "gone".
+    async fn user_exists(&self, provider_user_id: i64) -> Result<bool, LoginError>;
 }
 
 pub struct HttpLoginProvider {
     client: reqwest::Client,
     url: String,
+    user_url: Option<String>,
     secret_header: String,
     secret: String,
 }
 
 impl HttpLoginProvider {
-    pub fn new(url: String, secret_header: String, secret: String) -> Self {
+    pub fn new(
+        url: String,
+        user_url: Option<String>,
+        secret_header: String,
+        secret: String,
+    ) -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .build()
@@ -60,6 +70,7 @@ impl HttpLoginProvider {
         HttpLoginProvider {
             client,
             url,
+            user_url,
             secret_header,
             secret,
         }
@@ -105,6 +116,33 @@ impl LoginProvider for HttpLoginProvider {
                 tracing::warn!(
                     status = other,
                     "login provider returned an unexpected status"
+                );
+                Err(LoginError::Unexpected(format!("status {other}")))
+            }
+        }
+    }
+
+    async fn user_exists(&self, provider_user_id: i64) -> Result<bool, LoginError> {
+        let template = self
+            .user_url
+            .as_deref()
+            .ok_or_else(|| LoginError::Unexpected("no user lookup URL configured".into()))?;
+        let url = template.replace("{id}", &provider_user_id.to_string());
+        let response = self
+            .client
+            .get(url)
+            .header(self.secret_header.as_str(), self.secret.as_str())
+            .send()
+            .await
+            .map_err(|e| LoginError::Unreachable(e.without_url().to_string()))?;
+        match response.status().as_u16() {
+            200 => Ok(true),
+            404 => Ok(false),
+            other => {
+                tracing::warn!(
+                    status = other,
+                    user = provider_user_id,
+                    "login provider returned an unexpected status for a user lookup"
                 );
                 Err(LoginError::Unexpected(format!("status {other}")))
             }

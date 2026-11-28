@@ -73,6 +73,7 @@ fn state_of(app: &TestApp) -> hbfm::AppState {
         now_playing: hbfm::nowplaying::NowPlaying::default(),
         limits: Default::default(),
         lastfm: None,
+        mailer: None,
     }
 }
 

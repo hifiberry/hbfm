@@ -7,6 +7,8 @@ pub mod export;
 pub mod import;
 pub mod lastfm;
 pub mod login;
+pub mod mail;
+pub mod maintenance;
 pub mod normalise;
 pub mod nowplaying;
 pub mod ratelimit;

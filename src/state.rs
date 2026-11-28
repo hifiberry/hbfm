@@ -7,6 +7,7 @@ use crate::cache::Caches;
 use crate::config::Config;
 use crate::lastfm::LastfmSource;
 use crate::login::LoginProvider;
+use crate::mail::Mailer;
 use crate::nowplaying::NowPlaying;
 use crate::ratelimit::Limits;
 
@@ -33,4 +34,6 @@ pub struct AppState {
     pub limits: Limits,
     /// Last.fm, for imports; `None` when no API key is configured.
     pub lastfm: Option<Arc<dyn LastfmSource>>,
+    /// Outgoing mail; `None` unless both SMTP URL and sender are configured.
+    pub mailer: Option<Arc<dyn Mailer>>,
 }

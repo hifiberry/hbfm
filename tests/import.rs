@@ -165,6 +165,7 @@ async fn import_resumes_after_restart(pool: PgPool) {
         now_playing: hbfm::nowplaying::NowPlaying::default(),
         limits: Default::default(),
         lastfm: Some(app.lastfm.clone()),
+        mailer: None,
     };
     drain(&restarted).await;
 

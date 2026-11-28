@@ -413,6 +413,7 @@ async fn secure_cookie_flag_follows_config(pool: PgPool) {
         now_playing: hbfm::nowplaying::NowPlaying::default(),
         limits: Default::default(),
         lastfm: None,
+        mailer: None,
     });
     let req = axum::http::Request::post("/login")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
