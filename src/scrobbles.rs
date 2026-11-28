@@ -239,3 +239,77 @@ pub async fn latest_artist_name(
     .fetch_optional(db)
     .await
 }
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct HistoryRow {
+    pub id: i64,
+    pub played_at: DateTime<Utc>,
+    pub artist: String,
+    pub track: String,
+    pub album: Option<String>,
+    pub loved: bool,
+}
+
+/// Escape `\`, `%` and `_` so the text matches literally in an ILIKE
+/// pattern that uses `\` as its escape character.
+fn escape_like(q: &str) -> String {
+    let mut out = String::with_capacity(q.len());
+    for c in q.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// One user's plays, newest first. `before` is the `(played_at, id)` of the
+/// last row already seen (keyset paging); `q` is a case-insensitive
+/// substring match over artist, track and album.
+pub async fn history(
+    db: &PgPool,
+    user_id: i64,
+    before: Option<(DateTime<Utc>, i64)>,
+    q: Option<&str>,
+    limit: i64,
+) -> Result<Vec<HistoryRow>, sqlx::Error> {
+    // The search expression is the one the trigram index is built on.
+    let mut sql = String::from(
+        "SELECT s.id, s.played_at, s.artist, s.track, s.album,
+                (l.user_id IS NOT NULL) AS loved
+         FROM scrobbles s
+         LEFT JOIN loves l ON l.user_id = s.user_id
+                          AND l.artist_norm = s.artist_norm
+                          AND l.track_norm = s.track_norm
+         WHERE s.user_id = $1",
+    );
+    // Optional clauses take the next free placeholder numbers, after
+    // $1 (user) and $2 (limit).
+    // Only fixed text and placeholder numbers are formatted in; user input
+    // is always bound.
+    let mut next = 3;
+    if before.is_some() {
+        sql.push_str(&format!(
+            " AND (s.played_at, s.id) < (${}, ${})",
+            next,
+            next + 1
+        ));
+        next += 2;
+    }
+    if q.is_some() {
+        sql.push_str(&format!(
+            " AND (s.artist || ' ' || s.track || ' ' || coalesce(s.album, '')) ILIKE ${next} ESCAPE '\\'"
+        ));
+    }
+    sql.push_str(" ORDER BY s.played_at DESC, s.id DESC LIMIT $2");
+    let mut query = sqlx::query_as::<_, HistoryRow>(sqlx::AssertSqlSafe(sql))
+        .bind(user_id)
+        .bind(limit);
+    if let Some((at, id)) = before {
+        query = query.bind(at).bind(id);
+    }
+    if let Some(q) = q {
+        query = query.bind(format!("%{}%", escape_like(q)));
+    }
+    query.fetch_all(db).await
+}

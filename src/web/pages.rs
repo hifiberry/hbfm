@@ -1,17 +1,19 @@
-//! Handlers for login, logout and the application approval page.
+//! Handlers for login, logout, the approval page, history and account.
 
 use askama::Template;
 use axum::{
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Redirect, Response},
     Form,
 };
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 
 use super::session::{self, CurrentUser};
 use crate::api::auth::{approve_token, ApproveError};
 use crate::login::LoginError;
+use crate::scrobbles;
 use crate::state::AppState;
 use crate::users;
 
@@ -250,5 +252,279 @@ pub async fn approve(
             StatusCode::SERVICE_UNAVAILABLE,
             "Something went wrong on our side, try again later.",
         ),
+    }
+}
+
+const PAGE_SIZE: i64 = 50;
+
+fn fmt_time(t: DateTime<Utc>) -> String {
+    t.format("%Y-%m-%d %H:%M").to_string()
+}
+
+struct PlayView {
+    track: String,
+    artist: String,
+    album: Option<String>,
+    when: String,
+    loved: bool,
+}
+
+struct NowView {
+    track: String,
+    artist: String,
+    album: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "history.html")]
+struct HistoryPage<'a> {
+    username: &'a str,
+    q: &'a str,
+    now_playing: Option<NowView>,
+    rows: Vec<PlayView>,
+    older: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct HistoryQuery {
+    #[serde(default)]
+    before: String,
+    #[serde(default)]
+    q: String,
+}
+
+/// `<rfc3339>,<id>`; anything else is treated as no cursor.
+fn parse_cursor(s: &str) -> Option<(DateTime<Utc>, i64)> {
+    let (at, id) = s.split_once(',')?;
+    let at = DateTime::parse_from_rfc3339(at).ok()?.with_timezone(&Utc);
+    Some((at, id.parse().ok()?))
+}
+
+pub async fn history(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Query(query): Query<HistoryQuery>,
+) -> Response {
+    let q = query.q.trim();
+    let q_opt = (!q.is_empty()).then_some(q);
+    let before = parse_cursor(&query.before);
+    let mut rows = match scrobbles::history(&state.db, user.id, before, q_opt, PAGE_SIZE + 1).await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("could not load history: {e}");
+            return error_page(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Something went wrong on our side, try again later.",
+            );
+        }
+    };
+    let has_more = rows.len() as i64 > PAGE_SIZE;
+    rows.truncate(PAGE_SIZE as usize);
+    let older = match (has_more, rows.last()) {
+        (true, Some(last)) => {
+            let cursor = format!(
+                "{},{}",
+                last.played_at.to_rfc3339_opts(SecondsFormat::Micros, true),
+                last.id
+            );
+            let mut href = format!(
+                "/?before={}",
+                form_urlencoded::byte_serialize(cursor.as_bytes()).collect::<String>()
+            );
+            if !q.is_empty() {
+                href.push_str("&q=");
+                href.extend(form_urlencoded::byte_serialize(q.as_bytes()));
+            }
+            Some(href)
+        }
+        _ => None,
+    };
+    let now_playing = state
+        .now_playing
+        .get(user.id, state.clock.now())
+        .await
+        .map(|n| NowView {
+            track: n.track,
+            artist: n.artist,
+            album: n.album,
+        });
+    let rows = rows
+        .into_iter()
+        .map(|r| PlayView {
+            track: r.track,
+            artist: r.artist,
+            album: r.album,
+            when: fmt_time(r.played_at),
+            loved: r.loved,
+        })
+        .collect();
+    render(
+        StatusCode::OK,
+        HistoryPage {
+            username: &user.username,
+            q,
+            now_playing,
+            rows,
+            older,
+        },
+    )
+}
+
+struct DeviceView {
+    name: String,
+    key: String,
+    key_start: String,
+    created: String,
+    last_used: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "account.html")]
+struct AccountPage<'a> {
+    username: &'a str,
+    notice: Option<&'a str>,
+    error: Option<&'a str>,
+    devices: Vec<DeviceView>,
+}
+
+type DeviceRow = (String, String, DateTime<Utc>, Option<DateTime<Utc>>);
+
+async fn account_page(
+    state: &AppState,
+    status: StatusCode,
+    username: &str,
+    user_id: i64,
+    notice: Option<&str>,
+    error: Option<&str>,
+) -> Response {
+    let rows: Result<Vec<DeviceRow>, _> = sqlx::query_as(
+        "SELECT s.session_key, COALESCE(NULLIF(trim(a.name), ''), a.api_key),
+                s.created_at, s.last_used_at
+         FROM api_sessions s JOIN applications a ON a.id = s.application_id
+         WHERE s.user_id = $1
+         ORDER BY s.created_at DESC, s.session_key",
+    )
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await;
+    let rows = match rows {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("could not load devices: {e}");
+            return error_page(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Something went wrong on our side, try again later.",
+            );
+        }
+    };
+    let devices = rows
+        .into_iter()
+        .map(|(key, name, created, last)| DeviceView {
+            key_start: key.chars().take(8).collect(),
+            key,
+            name,
+            created: fmt_time(created),
+            last_used: last.map(fmt_time),
+        })
+        .collect();
+    render(
+        status,
+        AccountPage {
+            username,
+            notice,
+            error,
+            devices,
+        },
+    )
+}
+
+pub async fn account(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> Response {
+    account_page(&state, StatusCode::OK, &user.username, user.id, None, None).await
+}
+
+#[derive(Deserialize)]
+pub struct UsernameForm {
+    #[serde(default)]
+    username: String,
+}
+
+pub async fn change_username(
+    State(state): State<AppState>,
+    _origin: session::SameOrigin,
+    CurrentUser(user): CurrentUser,
+    Form(form): Form<UsernameForm>,
+) -> Response {
+    let cleaned = users::clean_username(&form.username);
+    let refuse = |status, msg: &'static str| {
+        account_page(&state, status, &user.username, user.id, None, Some(msg))
+    };
+    if cleaned.chars().count() < 2 {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "A username needs at least 2 letters or digits.",
+        )
+        .await;
+    }
+    if cleaned.starts_with("deleted-") {
+        return refuse(StatusCode::BAD_REQUEST, "That name is reserved.").await;
+    }
+    let updated = sqlx::query("UPDATE users SET username = $2 WHERE id = $1")
+        .bind(user.id)
+        .bind(&cleaned)
+        .execute(&state.db)
+        .await;
+    match updated {
+        Ok(_) => {
+            let notice = if cleaned == form.username {
+                format!("Your username is now {cleaned}.")
+            } else {
+                format!("Your username is now {cleaned} (adjusted from what you typed).")
+            };
+            account_page(
+                &state,
+                StatusCode::OK,
+                &cleaned,
+                user.id,
+                Some(&notice),
+                None,
+            )
+            .await
+        }
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+            refuse(StatusCode::CONFLICT, "That name is taken.").await
+        }
+        Err(e) => {
+            tracing::warn!("could not change username: {e}");
+            refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Something went wrong on our side, try again later.",
+            )
+            .await
+        }
+    }
+}
+
+pub async fn revoke_session(
+    State(state): State<AppState>,
+    _origin: session::SameOrigin,
+    CurrentUser(user): CurrentUser,
+    Path(key): Path<String>,
+) -> Response {
+    let deleted = sqlx::query("DELETE FROM api_sessions WHERE session_key = $1 AND user_id = $2")
+        .bind(&key)
+        .bind(user.id)
+        .execute(&state.db)
+        .await;
+    match deleted {
+        Ok(r) if r.rows_affected() == 1 => Redirect::to("/account").into_response(),
+        Ok(_) => error_page(StatusCode::NOT_FOUND, "No such connected device."),
+        Err(e) => {
+            tracing::warn!("could not revoke session: {e}");
+            error_page(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Something went wrong on our side, try again later.",
+            )
+        }
     }
 }

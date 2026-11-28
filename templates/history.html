@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}History - hbfm{% endblock %}
+{% block nav %}
+<nav>
+  <a href="/">History</a>
+  <a href="/account">Account ({{ username }})</a>
+  <form method="post" action="/logout"><button type="submit">Log out</button></form>
+</nav>
+{% endblock %}
+{% block content %}
+<h1>Listening history</h1>
+{% if let Some(n) = now_playing %}
+<p><strong>Now playing:</strong> {{ n.artist }} &ndash; {{ n.track }}{% if let Some(a) = n.album %} <span class="muted">({{ a }})</span>{% endif %}</p>
+{% endif %}
+<form method="get" action="/">
+  <label for="q">Search</label>
+  <input type="text" id="q" name="q" value="{{ q }}">
+  <button type="submit">Search</button>
+</form>
+{% if rows.is_empty() %}
+<p class="muted">Nothing here yet.</p>
+{% else %}
+<table>
+{% for r in rows %}
+  <tr>
+    <td class="muted">{{ r.when }}</td>
+    <td data-track="{{ r.track }}">{{ r.artist }} &ndash; {{ r.track }}{% if let Some(a) = r.album %} <span class="muted">({{ a }})</span>{% endif %}{% if r.loved %} <span class="loved">&hearts;</span>{% endif %}</td>
+  </tr>
+{% endfor %}
+</table>
+{% endif %}
+{% if let Some(href) = older %}
+<p><a class="older" href="{{ href }}">Older</a></p>
+{% endif %}
+{% endblock %}

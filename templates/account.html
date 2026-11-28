@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Account - hbfm{% endblock %}
+{% block nav %}
+<nav>
+  <a href="/">History</a>
+  <a href="/account">Account ({{ username }})</a>
+  <form method="post" action="/logout"><button type="submit">Log out</button></form>
+</nav>
+{% endblock %}
+{% block content %}
+<h1>Account</h1>
+{% if let Some(n) = notice %}<p class="notice">{{ n }}</p>{% endif %}
+{% if let Some(e) = error %}<p class="error">{{ e }}</p>{% endif %}
+<p>Username: <strong>{{ username }}</strong></p>
+<form method="post" action="/account/username">
+  <label for="username">New username</label>
+  <input type="text" id="username" name="username" value="{{ username }}" maxlength="64">
+  <button type="submit">Change username</button>
+</form>
+<h2>Connected devices</h2>
+{% if devices.is_empty() %}
+<p class="muted">No applications are connected.</p>
+{% else %}
+<table>
+  <tr><th>Application</th><th>Connected</th><th>Last used</th><th></th></tr>
+{% for d in devices %}
+  <tr>
+    <td>{{ d.name }} <span class="muted">{{ d.key_start }}&hellip;</span></td>
+    <td>{{ d.created }}</td>
+    <td>{% if let Some(l) = d.last_used %}{{ l }}{% else %}never{% endif %}</td>
+    <td><form method="post" action="/account/sessions/{{ d.key }}/revoke"><button type="submit">Revoke</button></form></td>
+  </tr>
+{% endfor %}
+</table>
+{% endif %}
+{% endblock %}

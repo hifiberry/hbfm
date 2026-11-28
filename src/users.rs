@@ -13,14 +13,10 @@ pub struct User {
     pub display_name: Option<String>,
 }
 
-/// The username a new account would like, before uniqueness is resolved.
-pub fn base_username(p: &ProviderUser, typed_login: &str) -> String {
-    let slug = p.slug.as_deref().filter(|s| !s.trim().is_empty());
-    let source = match slug {
-        Some(s) => s,
-        None if !typed_login.contains('@') && !typed_login.trim().is_empty() => typed_login,
-        None => p.email.split('@').next().unwrap_or(""),
-    };
+/// Reduce text to the characters usernames may hold: lowercase `a-z`,
+/// `0-9`, `_` and `-`, with every other run collapsed to a single dash, no
+/// leading or trailing dash, at most 32 characters. May be empty or short.
+pub fn clean_username(source: &str) -> String {
     let mut out = String::new();
     let mut pending_dash = false;
     for c in source.to_lowercase().chars() {
@@ -37,11 +33,23 @@ pub fn base_username(p: &ProviderUser, typed_login: &str) -> String {
     // A literal '-' in the source also counts as a separator above, so the
     // result never has leading, trailing or repeated dashes.
     out.truncate(MAX_USERNAME);
-    let out = out.trim_end_matches('-');
+    out.truncate(out.trim_end_matches('-').len());
+    out
+}
+
+/// The username a new account would like, before uniqueness is resolved.
+pub fn base_username(p: &ProviderUser, typed_login: &str) -> String {
+    let slug = p.slug.as_deref().filter(|s| !s.trim().is_empty());
+    let source = match slug {
+        Some(s) => s,
+        None if !typed_login.contains('@') && !typed_login.trim().is_empty() => typed_login,
+        None => p.email.split('@').next().unwrap_or(""),
+    };
+    let out = clean_username(source);
     if out.chars().count() < 2 {
         "user".to_string()
     } else {
-        out.to_string()
+        out
     }
 }
 
