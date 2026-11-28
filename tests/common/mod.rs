@@ -5,9 +5,12 @@ pub mod acr_types;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use std::net::SocketAddr;
+
 use async_trait::async_trait;
 use axum::{
     body::Body,
+    extract::ConnectInfo,
     http::{header, HeaderMap, Request, StatusCode},
     Router,
 };
@@ -16,6 +19,7 @@ use hbfm::{
     cache::Caches,
     login::{LoginError, LoginProvider, ProviderUser},
     nowplaying::NowPlaying,
+    ratelimit::Limits,
     AppState, Clock, Config,
 };
 use http_body_util::BodyExt;
@@ -46,6 +50,7 @@ impl Clock for ManualClock {
 pub struct FakeLogin {
     users: Mutex<HashMap<(String, String), ProviderUser>>,
     down: Mutex<bool>,
+    calls: std::sync::atomic::AtomicUsize,
 }
 
 impl FakeLogin {
@@ -54,6 +59,11 @@ impl FakeLogin {
             .lock()
             .unwrap()
             .insert((login_or_email.to_string(), password.to_string()), user);
+    }
+
+    /// How many times the provider has been asked.
+    pub fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn set_down(&self, down: bool) {
@@ -68,6 +78,7 @@ impl LoginProvider for FakeLogin {
         login: &str,
         password: &str,
     ) -> Result<Option<ProviderUser>, LoginError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if *self.down.lock().unwrap() {
             return Err(LoginError::Unreachable("fake provider is down".into()));
         }
@@ -93,6 +104,8 @@ pub struct TestApp {
     pub login: Arc<FakeLogin>,
     pub now_playing: NowPlaying,
     pub caches: Caches,
+    /// Peer address stamped on each request as `ConnectInfo`.
+    pub peer: Mutex<Option<SocketAddr>>,
 }
 
 pub fn test_config() -> Config {
@@ -104,11 +117,33 @@ pub fn test_config() -> Config {
         login_secret: "test-secret".into(),
         bind: "127.0.0.1:0".parse().unwrap(),
         secure_cookies: false,
+        lastfm_api_key: None,
+        login_user_url: None,
+        smtp_url: None,
+        mail_from: None,
+        trust_forwarded: false,
     }
 }
 
 impl TestApp {
     pub fn new(pool: PgPool) -> TestApp {
+        TestApp::build(pool, test_config(), Limits::default())
+    }
+
+    pub fn with_limits(pool: PgPool, limits: Limits) -> TestApp {
+        TestApp::build(pool, test_config(), limits)
+    }
+
+    pub fn with_config(pool: PgPool, config: Config) -> TestApp {
+        TestApp::build(pool, config, Limits::default())
+    }
+
+    /// Set the peer address of following requests; `None` sends none.
+    pub fn set_peer(&self, ip: Option<&str>) {
+        *self.peer.lock().unwrap() = ip.map(|i| SocketAddr::new(i.parse().unwrap(), 40000));
+    }
+
+    fn build(pool: PgPool, config: Config, limits: Limits) -> TestApp {
         let clock = Arc::new(ManualClock::new(
             Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap(),
         ));
@@ -117,11 +152,12 @@ impl TestApp {
         let caches = Caches::default();
         let state = AppState {
             db: pool.clone(),
-            config: Arc::new(test_config()),
+            config: Arc::new(config),
             clock: clock.clone(),
             login: login.clone(),
             caches: caches.clone(),
             now_playing: now_playing.clone(),
+            limits,
         };
         TestApp {
             router: hbfm::router(state),
@@ -130,10 +166,14 @@ impl TestApp {
             login,
             now_playing,
             caches,
+            peer: Mutex::new(Some(SocketAddr::new([127, 0, 0, 1].into(), 40000))),
         }
     }
 
-    async fn send(&self, req: Request<Body>) -> TestResponse {
+    async fn send(&self, mut req: Request<Body>) -> TestResponse {
+        if let Some(peer) = *self.peer.lock().unwrap() {
+            req.extensions_mut().insert(ConnectInfo(peer));
+        }
         let resp = self.router.clone().oneshot(req).await.unwrap();
         let status = resp.status();
         let headers = resp.headers().clone();

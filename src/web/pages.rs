@@ -2,13 +2,14 @@
 
 use askama::Template;
 use axum::{
-    extract::{Path, Query, State},
+    extract::{ConnectInfo, Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Redirect, Response},
-    Form,
+    Extension, Form,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
+use std::net::SocketAddr;
 
 use super::session::{self, CurrentUser};
 use crate::api::auth::{approve_token, ApproveError};
@@ -91,6 +92,7 @@ pub struct LoginForm {
 
 pub async fn login(
     State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Form(form): Form<LoginForm>,
 ) -> Response {
@@ -107,6 +109,22 @@ pub async fn login(
             },
         )
     };
+
+    let ip = crate::ratelimit::client_ip(
+        &headers,
+        peer.map(|Extension(ConnectInfo(a))| a),
+        state.config.trust_forwarded,
+    );
+    if !state
+        .limits
+        .check_login(ip, &form.login, state.clock.now())
+        .await
+    {
+        return page(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many login attempts. Try again in a few minutes.",
+        );
+    }
 
     let found = users::authenticate(&state.db, &*state.login, &form.login, &form.password).await;
     let provider_user = match found {

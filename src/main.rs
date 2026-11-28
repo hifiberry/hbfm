@@ -75,9 +75,14 @@ async fn serve() -> anyhow::Result<()> {
         login: Arc::new(login),
         caches: Caches::default(),
         now_playing: NowPlaying::default(),
+        limits: Default::default(),
     };
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!("listening on {}", listener.local_addr()?);
-    axum::serve(listener, hbfm::router(state)).await?;
+    axum::serve(
+        listener,
+        hbfm::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }

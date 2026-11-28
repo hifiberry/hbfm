@@ -11,10 +11,23 @@ pub struct Config {
     pub login_secret: String,
     pub bind: SocketAddr,
     pub secure_cookies: bool,
+    /// Last.fm API key for imports; unset disables import.
+    pub lastfm_api_key: Option<String>,
+    /// Login-provider user lookup URL containing `{id}`; unset disables the
+    /// daily account check.
+    pub login_user_url: Option<String>,
+    pub smtp_url: Option<String>,
+    pub mail_from: Option<String>,
+    /// Trust the rightmost `X-Forwarded-For` entry as the client address.
+    pub trust_forwarded: bool,
 }
 
 fn required(name: &str) -> Result<String> {
     std::env::var(name).with_context(|| format!("{name} is not set"))
+}
+
+fn optional(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
 impl Config {
@@ -29,6 +42,12 @@ impl Config {
                 .context("HBFM_SECURE_COOKIES must be true or false")?,
             Err(_) => true,
         };
+        let trust_forwarded = match std::env::var("HBFM_TRUST_FORWARDED") {
+            Ok(v) => v
+                .parse()
+                .context("HBFM_TRUST_FORWARDED must be true or false")?,
+            Err(_) => false,
+        };
         Ok(Config {
             database_url: required("HBFM_DATABASE_URL")?,
             base_url: required("HBFM_BASE_URL")?,
@@ -37,6 +56,11 @@ impl Config {
             login_secret: required("HBFM_LOGIN_SECRET")?,
             bind,
             secure_cookies,
+            lastfm_api_key: optional("HBFM_LASTFM_API_KEY"),
+            login_user_url: optional("HBFM_LOGIN_USER_URL"),
+            smtp_url: optional("HBFM_SMTP_URL"),
+            mail_from: optional("HBFM_MAIL_FROM"),
+            trust_forwarded,
         })
     }
 }
@@ -51,6 +75,14 @@ impl std::fmt::Debug for Config {
             .field("login_secret", &"<redacted>")
             .field("bind", &self.bind)
             .field("secure_cookies", &self.secure_cookies)
+            .field(
+                "lastfm_api_key",
+                &self.lastfm_api_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("login_user_url", &self.login_user_url)
+            .field("smtp_url", &self.smtp_url.as_ref().map(|_| "<redacted>"))
+            .field("mail_from", &self.mail_from)
+            .field("trust_forwarded", &self.trust_forwarded)
             .finish()
     }
 }
@@ -69,6 +101,11 @@ mod tests {
             login_secret: "topsecret".into(),
             bind: "127.0.0.1:0".parse().unwrap(),
             secure_cookies: true,
+            lastfm_api_key: None,
+            login_user_url: None,
+            smtp_url: None,
+            mail_from: None,
+            trust_forwarded: false,
         };
         let shown = format!("{config:?}");
         assert!(!shown.contains("topsecret"), "{shown}");

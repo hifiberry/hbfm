@@ -7,6 +7,7 @@ use crate::cache::Caches;
 use crate::config::Config;
 use crate::login::LoginProvider;
 use crate::nowplaying::NowPlaying;
+use crate::ratelimit::Limits;
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> DateTime<Utc>;
@@ -28,4 +29,5 @@ pub struct AppState {
     pub login: Arc<dyn LoginProvider>,
     pub caches: Caches,
     pub now_playing: NowPlaying,
+    pub limits: Limits,
 }

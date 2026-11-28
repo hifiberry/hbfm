@@ -207,6 +207,13 @@ pub async fn get_mobile_session(call: &Call<'_>) -> MethodResult {
     let name = call.params.require("username")?;
     let password = call.params.require("password")?;
     let state = call.state;
+    if !state
+        .limits
+        .check_login(call.ip, name, state.clock.now())
+        .await
+    {
+        return Err(ApiError::with_message(29, "Rate limit exceeded"));
+    }
     let provider_error = |e: users::AuthError| {
         tracing::warn!("could not check a login: {e}");
         ApiError::new(8)

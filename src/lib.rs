@@ -5,6 +5,7 @@ pub mod config;
 pub mod login;
 pub mod normalise;
 pub mod nowplaying;
+pub mod ratelimit;
 pub mod scrobbles;
 pub mod state;
 pub mod users;

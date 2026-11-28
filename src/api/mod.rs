@@ -6,9 +6,18 @@ pub mod track;
 
 use std::collections::BTreeMap;
 
-use axum::{body::Bytes, extract::State, http::Uri, response::Response};
+use std::net::{IpAddr, SocketAddr};
+
+use axum::{
+    body::Bytes,
+    extract::{ConnectInfo, State},
+    http::{HeaderMap, Uri},
+    response::Response,
+    Extension,
+};
 
 use crate::apps::{self, Application};
+use crate::ratelimit::{client_ip, Bucket};
 use crate::state::AppState;
 use response::{render, ApiError, Format, Node};
 
@@ -27,6 +36,8 @@ pub struct Call<'a> {
     pub params: Params,
     pub app: Application,
     pub fmt: Format,
+    /// The client address, when known.
+    pub ip: Option<IpAddr>,
 }
 
 pub type MethodResult = Result<Node, ApiError>;
@@ -39,17 +50,44 @@ pub(crate) fn db_error(e: impl std::fmt::Display) -> ApiError {
 }
 
 /// The `/2.0/` endpoint, for GET and POST alike.
-pub async fn handler(State(state): State<AppState>, uri: Uri, body: Bytes) -> Response {
+pub async fn handler(
+    State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let ip = client_ip(
+        &headers,
+        peer.map(|Extension(ConnectInfo(a))| a),
+        state.config.trust_forwarded,
+    );
     let body = (!body.is_empty()).then_some(&body[..]);
     let params = Params::from_request(uri.query().unwrap_or(""), body);
     let fmt = Format::from(&params);
-    match run(&state, params, fmt).await {
+    match run(&state, params, fmt, ip).await {
         Ok(node) => render(&node, fmt),
         Err(e) => e.render(fmt),
     }
 }
 
-async fn run(state: &AppState, params: Params, fmt: Format) -> MethodResult {
+async fn run(state: &AppState, params: Params, fmt: Format, ip: Option<IpAddr>) -> MethodResult {
+    let now = state.clock.now();
+    let limited = || ApiError::with_message(29, "Rate limit exceeded");
+    if let Some(ip) = ip {
+        if !state
+            .limits
+            .check(Bucket::ApiIp, &ip.to_string(), now)
+            .await
+        {
+            return Err(limited());
+        }
+    }
+    if let Some(sk) = params.get("sk").filter(|s| !s.is_empty()) {
+        if !state.limits.check(Bucket::ApiSession, sk, now).await {
+            return Err(limited());
+        }
+    }
     let app = apps::resolve(
         &state.db,
         &state.caches,
@@ -70,6 +108,7 @@ async fn run(state: &AppState, params: Params, fmt: Format) -> MethodResult {
         params,
         app,
         fmt,
+        ip,
     })
     .await
 }
