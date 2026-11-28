@@ -175,19 +175,19 @@ fn forwarded_ip_is_used_when_trusted() {
         "x-forwarded-for",
         HeaderValue::from_static("203.0.113.9, 198.51.100.7"),
     );
-    let peer = Some("10.0.0.1:5000".parse().unwrap());
+    let peer = Some("192.0.2.1:5000".parse().unwrap());
     assert_eq!(
         client_ip(&h, peer, true),
         Some("198.51.100.7".parse().unwrap())
     );
     assert_eq!(
         client_ip(&h, peer, false),
-        Some("10.0.0.1".parse().unwrap())
+        Some("192.0.2.1".parse().unwrap())
     );
     assert_eq!(client_ip(&h, None, false), None);
     assert_eq!(
         client_ip(&HeaderMap::new(), peer, true),
-        Some("10.0.0.1".parse().unwrap())
+        Some("192.0.2.1".parse().unwrap())
     );
 }
 

@@ -133,16 +133,23 @@ mod tests {
             login_secret: "topsecret".into(),
             bind: "127.0.0.1:0".parse().unwrap(),
             secure_cookies: true,
-            lastfm_api_key: None,
+            lastfm_api_key: Some("lfmkey123".into()),
             login_user_url: None,
-            smtp_url: None,
+            smtp_url: Some("smtps://mailer:smtppass@smtp.example.org:465".into()),
             mail_from: None,
             trust_forwarded: false,
             db_pool_size: 10,
         };
         let shown = format!("{config:?}");
-        assert!(!shown.contains("topsecret"), "{shown}");
-        assert!(!shown.contains("dbpass"), "{shown}");
+        for secret in [
+            "topsecret",
+            "dbpass",
+            "lfmkey123",
+            "smtppass",
+            "smtp.example.org",
+        ] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
         assert!(shown.contains("<redacted>"));
         assert!(shown.contains("http://login/verify"));
     }
