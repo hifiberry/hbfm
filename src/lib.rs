@@ -2,6 +2,7 @@ pub mod api;
 pub mod apps;
 pub mod cache;
 pub mod config;
+pub mod lastfm;
 pub mod login;
 pub mod normalise;
 pub mod nowplaying;
