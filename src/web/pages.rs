@@ -469,12 +469,9 @@ pub async fn change_username(
     if cleaned.starts_with("deleted-") {
         return refuse(StatusCode::BAD_REQUEST, "That name is reserved.").await;
     }
-    let updated = sqlx::query("UPDATE users SET username = $2 WHERE id = $1")
-        .bind(user.id)
-        .bind(&cleaned)
-        .execute(&state.db)
-        .await;
-    match updated {
+    match users::rename(&state.db, user.id, &cleaned).await {
+        // The account vanished after the session lookup: treat as logged out.
+        Ok(0) => Redirect::to("/login").into_response(),
         Ok(_) => {
             let notice = if cleaned == form.username {
                 format!("Your username is now {cleaned}.")

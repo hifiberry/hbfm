@@ -147,3 +147,14 @@ pub async fn authenticate(
         None => Ok(None),
     }
 }
+
+/// Change a live user's username; returns the number of rows changed (0 when
+/// the account is gone or deleted). A taken name is a unique violation.
+pub async fn rename(db: &PgPool, id: i64, username: &str) -> Result<u64, sqlx::Error> {
+    let r = sqlx::query("UPDATE users SET username = $2 WHERE id = $1 AND deleted_at IS NULL")
+        .bind(id)
+        .bind(username)
+        .execute(db)
+        .await?;
+    Ok(r.rows_affected())
+}

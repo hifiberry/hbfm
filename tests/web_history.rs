@@ -439,3 +439,35 @@ async fn rename_long_is_cut_to_32(pool: PgPool) {
         .unwrap();
     assert_eq!(name, "x".repeat(32));
 }
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn rename_of_deleted_account_changes_nothing(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let (uid, cookie) = user_with_cookie(&app, 1, "alice").await;
+    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
+        .bind(uid)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    // The race itself (deleted after the session lookup) is exercised on the
+    // store function; the HTTP path must not succeed either.
+    assert_eq!(
+        hbfm::users::rename(&app.db, uid, "mallory").await.unwrap(),
+        0
+    );
+    let r = rename(&app, &cookie, "mallory").await;
+    assert!(r.status.is_redirection(), "status {}", r.status);
+    assert!(r
+        .headers
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("/login"));
+    let name: String = sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+        .bind(uid)
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(name, "alice");
+}
