@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 
 use anyhow::{Context, Result};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     pub database_url: String,
     pub base_url: String,
@@ -38,5 +38,42 @@ impl Config {
             bind,
             secure_cookies,
         })
+    }
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("database_url", &"<redacted>")
+            .field("base_url", &self.base_url)
+            .field("login_url", &self.login_url)
+            .field("login_secret_header", &self.login_secret_header)
+            .field("login_secret", &"<redacted>")
+            .field("bind", &self.bind)
+            .field("secure_cookies", &self.secure_cookies)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn debug_redacts_secrets() {
+        let config = Config {
+            database_url: "postgres://u:dbpass@host/db".into(),
+            base_url: "http://localhost".into(),
+            login_url: "http://login/verify".into(),
+            login_secret_header: "X-Secret".into(),
+            login_secret: "topsecret".into(),
+            bind: "127.0.0.1:0".parse().unwrap(),
+            secure_cookies: true,
+        };
+        let shown = format!("{config:?}");
+        assert!(!shown.contains("topsecret"), "{shown}");
+        assert!(!shown.contains("dbpass"), "{shown}");
+        assert!(shown.contains("<redacted>"));
+        assert!(shown.contains("http://login/verify"));
     }
 }

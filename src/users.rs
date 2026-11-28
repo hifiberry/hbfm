@@ -1,0 +1,122 @@
+use sqlx::PgPool;
+
+use crate::login::ProviderUser;
+
+const MAX_USERNAME: usize = 32;
+const MAX_ATTEMPTS: u32 = 10_000;
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct User {
+    pub id: i64,
+    pub username: String,
+    pub email: Option<String>,
+    pub display_name: Option<String>,
+}
+
+/// The username a new account would like, before uniqueness is resolved.
+pub fn base_username(p: &ProviderUser, typed_login: &str) -> String {
+    let slug = p.slug.as_deref().filter(|s| !s.trim().is_empty());
+    let source = match slug {
+        Some(s) => s,
+        None if !typed_login.contains('@') && !typed_login.trim().is_empty() => typed_login,
+        None => p.email.split('@').next().unwrap_or(""),
+    };
+    let mut out = String::new();
+    let mut pending_dash = false;
+    for c in source.to_lowercase().chars() {
+        if matches!(c, 'a'..='z' | '0'..='9' | '_') {
+            if pending_dash && !out.is_empty() {
+                out.push('-');
+            }
+            pending_dash = false;
+            out.push(c);
+        } else {
+            pending_dash = true;
+        }
+    }
+    // A literal '-' in the source also counts as a separator above, so the
+    // result never has leading, trailing or repeated dashes.
+    out.truncate(MAX_USERNAME);
+    let out = out.trim_end_matches('-');
+    if out.chars().count() < 2 {
+        "user".to_string()
+    } else {
+        out.to_string()
+    }
+}
+
+fn candidate(base: &str, n: u32) -> String {
+    let mut base = base.to_string();
+    if base.starts_with("deleted-") {
+        base = format!("u-{base}");
+    }
+    if n == 1 {
+        base.truncate(MAX_USERNAME);
+        return base.trim_end_matches('-').to_string();
+    }
+    let suffix = format!("-{n}");
+    base.truncate(MAX_USERNAME - suffix.len());
+    format!("{}{suffix}", base.trim_end_matches('-'))
+}
+
+pub async fn find_or_create(
+    db: &PgPool,
+    p: &ProviderUser,
+    typed_login: &str,
+) -> anyhow::Result<User> {
+    let refreshed: Option<User> = sqlx::query_as("UPDATE users SET email = $2, display_name = $3
+         WHERE provider_user_id = $1 AND deleted_at IS NULL RETURNING id, username, email, display_name")
+    .bind(p.id)
+    .bind(&p.email)
+    .bind(&p.name)
+    .fetch_optional(db)
+    .await?;
+    if let Some(user) = refreshed {
+        return Ok(user);
+    }
+
+    let base = base_username(p, typed_login);
+    for n in 1..=MAX_ATTEMPTS {
+        let inserted: Option<User> = sqlx::query_as("INSERT INTO users (provider_user_id, username, email, display_name)
+             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id, username, email, display_name")
+        .bind(p.id)
+        .bind(candidate(&base, n))
+        .bind(&p.email)
+        .bind(&p.name)
+        .fetch_optional(db)
+        .await?;
+        if let Some(user) = inserted {
+            return Ok(user);
+        }
+        // Either the username is taken, or a concurrent first login created
+        // this provider user; the latter is a plain lookup.
+        if let Some(user) = sqlx::query_as("SELECT id, username, email, display_name FROM users WHERE provider_user_id = $1 AND deleted_at IS NULL")
+        .bind(p.id)
+        .fetch_optional(db)
+        .await?
+        {
+            return Ok(user);
+        }
+    }
+    anyhow::bail!("no free username found for provider user {}", p.id)
+}
+
+pub async fn by_username(db: &PgPool, username: &str) -> Option<User> {
+    sqlx::query_as("SELECT id, username, email, display_name FROM users WHERE username = $1 AND deleted_at IS NULL")
+    .bind(username)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+}
+
+pub async fn by_id(db: &PgPool, id: i64) -> Option<User> {
+    sqlx::query_as(
+        "SELECT id, username, email, display_name FROM users WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+}

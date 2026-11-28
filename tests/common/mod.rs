@@ -1,14 +1,21 @@
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use axum::{
     body::Body,
     http::{header, HeaderMap, Request, StatusCode},
     Router,
 };
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use hbfm::{cache::Caches, login::NoLogin, nowplaying::NowPlaying, AppState, Clock, Config};
+use hbfm::{
+    cache::Caches,
+    login::{LoginError, LoginProvider, ProviderUser},
+    nowplaying::NowPlaying,
+    AppState, Clock, Config,
+};
 use http_body_util::BodyExt;
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -31,6 +38,46 @@ impl Clock for ManualClock {
     }
 }
 
+/// In-memory login provider. Credentials are matched on the typed login
+/// (username or email) plus password.
+#[derive(Default)]
+pub struct FakeLogin {
+    users: Mutex<HashMap<(String, String), ProviderUser>>,
+    down: Mutex<bool>,
+}
+
+impl FakeLogin {
+    pub fn add(&self, login_or_email: &str, password: &str, user: ProviderUser) {
+        self.users
+            .lock()
+            .unwrap()
+            .insert((login_or_email.to_string(), password.to_string()), user);
+    }
+
+    pub fn set_down(&self, down: bool) {
+        *self.down.lock().unwrap() = down;
+    }
+}
+
+#[async_trait]
+impl LoginProvider for FakeLogin {
+    async fn authenticate(
+        &self,
+        login: &str,
+        password: &str,
+    ) -> Result<Option<ProviderUser>, LoginError> {
+        if *self.down.lock().unwrap() {
+            return Err(LoginError::Unreachable("fake provider is down".into()));
+        }
+        Ok(self
+            .users
+            .lock()
+            .unwrap()
+            .get(&(login.to_string(), password.to_string()))
+            .cloned())
+    }
+}
+
 pub struct TestResponse {
     pub status: StatusCode,
     pub headers: HeaderMap,
@@ -41,6 +88,7 @@ pub struct TestApp {
     pub router: Router,
     pub db: PgPool,
     pub clock: Arc<ManualClock>,
+    pub login: Arc<FakeLogin>,
 }
 
 pub fn test_config() -> Config {
@@ -60,11 +108,12 @@ impl TestApp {
         let clock = Arc::new(ManualClock::new(
             Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap(),
         ));
+        let login = Arc::new(FakeLogin::default());
         let state = AppState {
             db: pool.clone(),
             config: Arc::new(test_config()),
             clock: clock.clone(),
-            login: Arc::new(NoLogin),
+            login: login.clone(),
             caches: Caches::default(),
             now_playing: NowPlaying::default(),
         };
@@ -72,6 +121,7 @@ impl TestApp {
             router: hbfm::router(state),
             db: pool,
             clock,
+            login,
         }
     }
 

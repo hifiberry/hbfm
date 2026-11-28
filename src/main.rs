@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use hbfm::{cache::Caches, login::NoLogin, nowplaying::NowPlaying, AppState, Config, SystemClock};
+use hbfm::{
+    cache::Caches, login::HttpLoginProvider, nowplaying::NowPlaying, AppState, Config, SystemClock,
+};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -43,11 +45,16 @@ async fn serve() -> anyhow::Result<()> {
     let db = sqlx::PgPool::connect(&config.database_url).await?;
     hbfm::MIGRATOR.run(&db).await?;
     let bind = config.bind;
+    let login = HttpLoginProvider::new(
+        config.login_url.clone(),
+        config.login_secret_header.clone(),
+        config.login_secret.clone(),
+    );
     let state = AppState {
         db,
         config: Arc::new(config),
         clock: Arc::new(SystemClock),
-        login: Arc::new(NoLogin),
+        login: Arc::new(login),
         caches: Caches::default(),
         now_playing: NowPlaying::default(),
     };

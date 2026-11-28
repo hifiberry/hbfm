@@ -5,6 +5,7 @@ pub mod config;
 pub mod login;
 pub mod nowplaying;
 pub mod state;
+pub mod users;
 
 use axum::{
     extract::State,
