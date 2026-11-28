@@ -20,13 +20,15 @@ struct Entry {
     timestamp: i64,
 }
 
-/// The value of `name` (single form) or `name[i]` (batch form), trimmed.
+/// The value of `name` (single form) or `name[i]` (batch form), without
+/// NULs, trimmed.
 fn field(p: &Params, name: &str, idx: Option<usize>) -> Option<String> {
     let v = match idx {
         None => p.get(name),
         Some(i) => p.get(&format!("{name}[{i}]")),
     };
-    v.map(|v| v.trim().to_string())
+    // PostgreSQL text cannot hold U+0000, so drop it before anything else.
+    v.map(|v| v.replace('\0', "").trim().to_string())
 }
 
 const FIELDS: &[&str] = &[

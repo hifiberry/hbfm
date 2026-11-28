@@ -334,10 +334,7 @@ async fn no_session_is_9(pool: PgPool) {
     let c = setup(pool).await;
     let p = single("A", "t", &c.ts(Duration::minutes(5)));
     let (_, body) = c.raw(&p, "json", None).await;
-    assert!(
-        body.contains("\"error\":6") || body.contains("\"error\":9"),
-        "{body}"
-    );
+    assert!(body.contains("\"error\":9"), "{body}");
     let (status, body) = c.raw(&p, "json", Some("nope")).await;
     assert_eq!(status, 403);
     assert!(body.contains("\"error\":9"), "{body}");
@@ -361,4 +358,31 @@ async fn xml_scrobble_shape(pool: PgPool) {
         body.contains(r#"<ignoredMessage code="0"></ignoredMessage>"#),
         "{body}"
     );
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn nul_in_text_is_stripped_not_fatal(pool: PgPool) {
+    let c = setup(pool).await;
+    let ts = c.ts(Duration::minutes(5));
+    let mut p = batch(&[
+        ("A\u{0}B", "t\u{0}", ts.clone()),
+        ("C", "valid", (ts.parse::<i64>().unwrap() - 1).to_string()),
+        (
+            "\u{0}\u{0}",
+            "x",
+            (ts.parse::<i64>().unwrap() - 2).to_string(),
+        ),
+    ]);
+    p.push(("album[0]", "Al\u{0}bum".into()));
+    let v = c.json(&p).await;
+    assert_eq!(v["scrobbles"]["@attr"]["accepted"], "2", "{v}");
+    assert_eq!(v["scrobbles"]["@attr"]["ignored"], "1");
+    assert_eq!(v["scrobbles"]["scrobble"][2]["ignoredMessage"]["code"], "1");
+    let rows: Vec<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT artist, track, album FROM scrobbles ORDER BY played_at DESC")
+            .fetch_all(&c.app.db)
+            .await
+            .unwrap();
+    assert_eq!(rows[0], ("AB".into(), "t".into(), Some("Album".into())));
+    assert_eq!(rows.len(), 2);
 }
