@@ -1,6 +1,8 @@
 #!/bin/sh
 # Dump the database to ${BACKUP_DIR:-/var/backups/hbfm}/hbfm-YYYYmmdd-HHMM.dump
-# and delete dumps older than 30 days (43200 minutes). Exits non-zero on any failure.
+# and delete dumps older than 29 days (41760 minutes). Run daily, the oldest
+# dump kept is then at most 30 days old when the next run deletes it, so no
+# dump outlives the 30 days promised to users. Exits non-zero on any failure.
 set -eu
 # Dumps hold all user data: readable by the owner only.
 umask 077
@@ -24,5 +26,5 @@ trap 'rm -f "$part"' EXIT
 docker compose exec -T db pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB" > "$part"
 [ -s "$part" ] || { echo "backup is empty" >&2; exit 1; }
 mv "$part" "$out"
-find "$BACKUP_DIR" -name 'hbfm-*.dump' -mmin +43200 -delete
+find "$BACKUP_DIR" -name 'hbfm-*.dump' -mmin +41760 -delete
 echo "wrote $out"

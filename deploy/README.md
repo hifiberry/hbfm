@@ -102,16 +102,22 @@ without an email address are never anonymised automatically.
 `backup.sh` writes a custom-format dump to
 `${BACKUP_DIR:-/var/backups/hbfm}/hbfm-YYYYmmdd-HHMM.dump` (through a `.part`
 file, so a failed run leaves no truncated dump) and deletes dumps older than
-30 days (43200 minutes, so nothing outlives the 30 days promised to users). Dumps
-and the directory are created owner-only (0600 / 0700). It exits non-zero on failure. A daily cron line, as a user who may
-run `docker`:
+29 days (41760 minutes). Users are promised that nothing outlives 30 days in
+the backups. With a daily schedule a dump is only deleted by the run after it
+crosses the limit, up to a day late, so the limit is one day short of 30: the
+oldest dump is then never more than 30 days old. Keep the schedule daily; a
+less frequent one breaks this. Dumps and the directory are created owner-only
+(0600 / 0700). It exits non-zero on failure. A daily cron line, as a user who
+may run `docker`:
 
 ```cron
 15 3 * * * /opt/hbfm/deploy/backup.sh >> /var/log/hbfm-backup.log 2>&1
 ```
 
-Copy the dumps off the host as well. Keep `hbfm.env` out of the backup
-directory, or protect the directory like the database.
+Copy the dumps off the host as well. Off-host copies must be deleted on the
+same schedule: no copy older than 30 days, wherever it is kept. Keep
+`hbfm.env` out of the backup directory, or protect the directory like the
+database.
 
 ## Restore
 
