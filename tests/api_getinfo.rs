@@ -132,17 +132,37 @@ async fn track_info_with_session(pool: PgPool) {
     assert_eq!(t["url"], "http://localhost:8080/music/abba/_/WATERLOO");
     assert!(t.get("album").is_none() && t.get("wiki").is_none());
 
-    // By username: same user figures; by an unloved-user: zero and "0".
+    // A username naming the session's own user is honoured.
     let v = c
         .json(&[
             ("method", "track.getInfo"),
             ("artist", "ABBA"),
             ("track", "Waterloo"),
-            ("username", "bob"),
+            ("sk", &c.sk),
+            ("username", "alice"),
         ])
         .await;
-    assert_eq!(v["track"]["userplaycount"], "1", "{v}");
-    assert_eq!(v["track"]["userloved"], "0");
+    assert_eq!(v["track"]["userplaycount"], "3", "{v}");
+    assert_eq!(v["track"]["userloved"], "1");
+
+    // Another user's figures are not given out: by username alone, or
+    // naming someone other than the session's user, they are omitted.
+    for extra in [
+        vec![("username", "bob")],
+        vec![("user", "bob")],
+        vec![("sk", c.sk.as_str()), ("username", "bob")],
+    ] {
+        let mut q = vec![
+            ("method", "track.getInfo"),
+            ("artist", "ABBA"),
+            ("track", "Waterloo"),
+        ];
+        q.extend(extra);
+        let v = c.json(&q).await;
+        assert_eq!(v["track"]["playcount"], "4", "{v}");
+        assert!(v["track"].get("userplaycount").is_none(), "{v}");
+        assert!(v["track"].get("userloved").is_none(), "{v}");
+    }
 
     // No user: user-specific fields are omitted.
     let v = c
@@ -185,7 +205,7 @@ async fn artist_info_parses_like_audiocontrol(pool: PgPool) {
         .get(&[
             ("method", "artist.getInfo"),
             ("artist", "Abba"),
-            ("username", "alice"),
+            ("sk", &c.sk),
         ])
         .await;
     let r: LastfmArtistInfoResponse =
@@ -239,7 +259,7 @@ async fn unknown_track_is_6(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "hbfm::MIGRATOR")]
-async fn unknown_username_is_6(pool: PgPool) {
+async fn unknown_username_is_not_an_error(pool: PgPool) {
     let c = seeded(pool).await;
     let v = c
         .json(&[
@@ -249,10 +269,8 @@ async fn unknown_username_is_6(pool: PgPool) {
             ("username", "nobody"),
         ])
         .await;
-    assert_eq!(
-        (v["error"].as_i64(), v["message"].as_str()),
-        (Some(6), Some("User not found"))
-    );
+    assert_eq!(v["track"]["playcount"], "4", "{v}");
+    assert!(v["track"].get("userplaycount").is_none(), "{v}");
     let v = c
         .json(&[
             ("method", "artist.getInfo"),
@@ -260,11 +278,12 @@ async fn unknown_username_is_6(pool: PgPool) {
             ("user", "nobody"),
         ])
         .await;
-    assert_eq!(v["error"], 6);
+    assert_eq!(v["artist"]["stats"]["playcount"], "5", "{v}");
+    assert!(v["artist"]["stats"].get("userplaycount").is_none(), "{v}");
 }
 
 #[sqlx::test(migrator = "hbfm::MIGRATOR")]
-async fn invalid_sk_is_9_and_sk_wins_over_username(pool: PgPool) {
+async fn invalid_sk_is_9_and_username_must_match_sk(pool: PgPool) {
     let c = seeded(pool).await;
     let v = c
         .json(&[
@@ -283,6 +302,68 @@ async fn invalid_sk_is_9_and_sk_wins_over_username(pool: PgPool) {
             ("username", "bob"),
         ])
         .await;
+    assert_eq!(v["artist"]["stats"]["playcount"], "5", "{v}");
+    assert!(v["artist"]["stats"].get("userplaycount").is_none(), "{v}");
+    let v = c
+        .json(&[
+            ("method", "artist.getInfo"),
+            ("artist", "ABBA"),
+            ("sk", &c.sk),
+            ("user", "ALICE"),
+        ])
+        .await;
     assert_eq!(v["artist"]["stats"]["userplaycount"], "3", "{v}");
     let _ = c.bob;
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn loved_but_never_scrobbled_track_is_known_to_its_lover(pool: PgPool) {
+    let c = seeded(pool).await;
+    love(
+        &c.app.db,
+        c.alice,
+        "Queen",
+        "Bohemian Rhapsody",
+        c.app.clock.now(),
+    )
+    .await
+    .unwrap();
+    let (_, body) = c
+        .get(&[
+            ("method", "track.getInfo"),
+            ("artist", "queen"),
+            ("track", "bohemian rhapsody"),
+            ("sk", &c.sk),
+        ])
+        .await;
+    let r: LastfmTrackInfoResponse =
+        serde_json::from_str(&body).unwrap_or_else(|e| panic!("{e}: {body}"));
+    assert!(r.track.userloved, "{body}");
+    assert_eq!(r.track.user_playcount.as_deref(), Some("0"));
+    assert_eq!(r.track.playcount, "0");
+    // Display names come from the love.
+    assert_eq!(r.track.name, "Bohemian Rhapsody");
+    assert_eq!(r.track.artist.name, "Queen");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["track"]["listeners"], "0", "{v}");
+
+    // Nobody else learns of it: without a session, or as another user, it
+    // is still unknown.
+    let v = c
+        .json(&[
+            ("method", "track.getInfo"),
+            ("artist", "Queen"),
+            ("track", "Bohemian Rhapsody"),
+        ])
+        .await;
+    assert_eq!(v["error"], 6, "{v}");
+    let v = c
+        .json(&[
+            ("method", "track.getInfo"),
+            ("artist", "Queen"),
+            ("track", "Bohemian Rhapsody"),
+            ("username", "alice"),
+        ])
+        .await;
+    assert_eq!(v["error"], 6, "{v}");
 }

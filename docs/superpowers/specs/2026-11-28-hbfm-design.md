@@ -188,10 +188,16 @@ Self-service application registration is not in the first version.
 ### Metadata (`track.getInfo`, `artist.getInfo`)
 
 Answered from hbfm's own data: name, the user's playcount and `userloved`
-when a user or session is given, and the global playcount and listener count
-across hbfm. Fields hbfm has no data for (bio, images, tags, similar) are
+when a valid session is given, and the global playcount and listener count
+across hbfm. A `username`/`user` parameter is honoured only when it names the
+session's own user; without a session, or naming someone else, the
+user-specific fields are left out (one user's listening is never shown to
+another). Fields hbfm has no data for (bio, images, tags, similar) are
 returned empty in the shape Last.fm uses, so clients parse them. An unknown
-artist/track returns Last.fm error 6 ("not found"). audiocontrol keeps using
+artist/track returns Last.fm error 6 ("not found"), except that a track the
+session's user loved but nobody has scrobbled yet is answered from that love
+(counts 0, `userloved` 1), so a client's favourite check works before the
+first scrobble. audiocontrol keeps using
 its other metadata sources for artist details.
 
 ### Import from Last.fm

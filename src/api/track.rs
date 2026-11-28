@@ -8,7 +8,7 @@ use super::{db_error, Call, MethodResult, Params};
 use crate::normalise::normalise;
 use crate::nowplaying::{NowPlayingEntry, DEFAULT_DURATION};
 use crate::scrobbles::{self, NewScrobble, Source, Verdict};
-use crate::users::{self, User};
+use crate::users::User;
 
 /// Longest now-playing duration honoured (24 h); beyond it the default applies.
 const MAX_DURATION_SECS: i64 = 86_400;
@@ -278,24 +278,23 @@ pub(super) fn url_component(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
-/// The user a getInfo call is about: `sk` first (invalid is error 9), then
-/// `username`, then `user` (unknown is error 6); none when none is given.
+/// The user whose own figures a getInfo call may show: the session's user.
+/// An invalid `sk` is error 9. `username` / `user` only confirm that user;
+/// naming anyone else (or naming someone without `sk`) gives no user, so
+/// one user's listening is never shown to another.
 pub(super) async fn info_user(call: &Call<'_>) -> Result<Option<User>, ApiError> {
     let p = &call.params;
-    if let Some(sk) = p.get("sk") {
-        return session_user(call.state, sk).await.map(Some);
-    }
-    let name = ["username", "user"]
+    let Some(sk) = p.get("sk") else {
+        return Ok(None);
+    };
+    let user = session_user(call.state, sk).await?;
+    let named = ["username", "user"]
         .into_iter()
         .find_map(|n| p.get(n))
         .map(|v| v.replace('\0', ""));
-    match name {
-        None => Ok(None),
-        Some(name) => users::by_username(&call.state.db, name.trim())
-            .await
-            .map_err(db_error)?
-            .map(Some)
-            .ok_or_else(|| ApiError::with_message(6, "User not found")),
+    match named {
+        Some(name) if !name.trim().eq_ignore_ascii_case(&user.username) => Ok(None),
+        _ => Ok(Some(user)),
     }
 }
 
@@ -312,14 +311,33 @@ pub async fn get_info(call: &Call<'_>) -> MethodResult {
     let user = info_user(call).await?;
     let (artist_norm, track_norm) = (normalise(&artist), normalise(&track));
     let db = &call.state.db;
-    let (artist_name, track_name) = scrobbles::latest_track_names(db, &artist_norm, &track_norm)
+    let not_found = || ApiError::with_message(6, "Track not found");
+    let scrobbled = scrobbles::latest_track_names(db, &artist_norm, &track_norm)
         .await
-        .map_err(db_error)?
-        .ok_or_else(|| ApiError::with_message(6, "Track not found"))?;
-    let counts =
-        scrobbles::track_counts(db, &artist_norm, &track_norm, user.as_ref().map(|u| u.id))
-            .await
-            .map_err(db_error)?;
+        .map_err(db_error)?;
+    let (artist_name, track_name, counts) = match (scrobbled, &user) {
+        (Some((a, t)), _) => {
+            let counts =
+                scrobbles::track_counts(db, &artist_norm, &track_norm, user.as_ref().map(|u| u.id))
+                    .await
+                    .map_err(db_error)?;
+            (a, t, counts)
+        }
+        // Loved but not yet scrobbled: known to the user who loved it.
+        (None, Some(u)) => {
+            let (a, t) = scrobbles::loved_names(db, u.id, &artist_norm, &track_norm)
+                .await
+                .map_err(db_error)?
+                .ok_or_else(not_found)?;
+            let counts = scrobbles::Counts {
+                listeners: 0,
+                playcount: 0,
+                user_playcount: Some(0),
+            };
+            (a, t, counts)
+        }
+        (None, None) => return Err(not_found()),
+    };
     let base = call.state.config.base_url.trim_end_matches('/');
     let artist_url = format!("{base}/music/{}", url_component(&artist_name));
     let mut nodes = vec![

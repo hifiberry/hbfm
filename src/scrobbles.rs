@@ -155,6 +155,24 @@ pub async fn is_loved(
     .await?)
 }
 
+/// Display names (artist, track) of a track the user loved, if they did.
+pub async fn loved_names(
+    db: &PgPool,
+    user_id: i64,
+    artist_norm: &str,
+    track_norm: &str,
+) -> Result<Option<(String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT artist, track FROM loves
+         WHERE user_id = $1 AND artist_norm = $2 AND track_norm = $3",
+    )
+    .bind(user_id)
+    .bind(artist_norm)
+    .bind(track_norm)
+    .fetch_optional(db)
+    .await
+}
+
 /// Listener and play counts across hbfm. Scrobbles of anonymised and
 /// deleted accounts keep counting; only the per-user figure is specific.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
