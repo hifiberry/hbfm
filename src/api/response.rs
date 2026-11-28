@@ -55,10 +55,17 @@ impl Node {
         }
     }
 
+    /// Add an attribute. `Node::Int` has none (Last.fm never puts one on a
+    /// numeric field); asking for one is a bug, caught in debug builds and
+    /// ignored in release builds.
     pub fn attr(mut self, k: impl Into<String>, v: impl Into<String>) -> Node {
         match &mut self {
             Node::Text { attrs, .. } | Node::Elem { attrs, .. } => attrs.push((k.into(), v.into())),
-            Node::Int { .. } => {}
+            Node::Int { name, .. } => {
+                if cfg!(debug_assertions) {
+                    panic!("Node::Int takes no attributes (<{name}>)");
+                }
+            }
         }
         self
     }
@@ -385,6 +392,26 @@ mod tests {
             b,
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<lfm status=\"ok\"><name>A &amp; B &lt;C&gt;</name></lfm>"
         );
+    }
+
+    #[tokio::test]
+    async fn int_is_element_text_in_xml_and_a_number_in_json() {
+        let n = Node::elem("session", vec![Node::int("subscriber", 0)]);
+        assert_eq!(
+            body(render(&n, Format::Xml)).await,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<lfm status=\"ok\"><session><subscriber>0</subscriber></session></lfm>"
+        );
+        assert_eq!(
+            body(render(&n, Format::Json)).await,
+            r#"{"session":{"subscriber":0}}"#
+        );
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "Node::Int takes no attributes")]
+    fn attr_on_int_is_a_bug() {
+        let _ = Node::int("subscriber", 0).attr("k", "v");
     }
 
     #[tokio::test]
