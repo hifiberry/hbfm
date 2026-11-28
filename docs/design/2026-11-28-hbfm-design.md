@@ -220,10 +220,11 @@ its other metadata sources for artist details.
   what Last.fm already publishes, and lands only in the importer's private
   history. One Last.fm username per hbfm account; changing it starts a new
   import into the same history.
-- **Assumption to verify before building the import**: HiFiBerry's Last.fm
-  API key still has free access to `user.getRecentTracks` and
-  `user.getLovedTracks` at the published rate. Check this first; if it no
-  longer holds, the data-export upload becomes the primary import path.
+- **Verified 2026-11-28**: with HiFiBerry's Last.fm API key,
+  `user.getRecentTracks` and `user.getLovedTracks` still answer for public
+  profiles, and the whole history is reachable (a 152,000-play profile paged
+  back to 2005 at 200 per page). A page past `totalPages` comes back empty,
+  not as an error.
 - Private Last.fm profiles cannot be read through the public API; the user is
   told so. An upload of a Last.fm data export file is a possible later
   addition, not a first-version requirement.
