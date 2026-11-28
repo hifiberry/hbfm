@@ -49,8 +49,34 @@ pub fn validate(s: &NewScrobble, now: DateTime<Utc>, source: Source) -> Verdict 
     Verdict::Accept
 }
 
+const INSERT_API: &str = "INSERT INTO scrobbles
+       (user_id, played_at, artist, track, album, album_artist, track_number,
+        duration_secs, mbid, chosen_by_user, source, application_id,
+        artist_norm, track_norm)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+     ON CONFLICT (user_id, played_at, artist_norm, track_norm) DO NOTHING";
+
+/// Imports additionally skip a play the user already sent directly: an
+/// `api` row within 5 minutes either side (inclusive) with the same
+/// normalised names or the same MusicBrainz id. The range on
+/// (user_id, played_at) is served by the `scrobbles_history` index.
+const INSERT_IMPORT: &str = "INSERT INTO scrobbles
+       (user_id, played_at, artist, track, album, album_artist, track_number,
+        duration_secs, mbid, chosen_by_user, source, application_id,
+        artist_norm, track_norm)
+     SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14
+     WHERE NOT EXISTS (
+       SELECT 1 FROM scrobbles o
+       WHERE o.user_id = $1
+         AND o.played_at BETWEEN $2 - interval '5 minutes' AND $2 + interval '5 minutes'
+         AND o.source = 'api'
+         AND ((o.artist_norm = $13 AND o.track_norm = $14)
+              OR (o.mbid IS NOT NULL AND o.mbid = $9)))
+     ON CONFLICT (user_id, played_at, artist_norm, track_norm) DO NOTHING";
+
 /// Insert on a connection (or inside a transaction); `true` if a row was
-/// inserted, `false` if the dedup key already existed.
+/// inserted, `false` if the dedup key already existed (or, for an import,
+/// the play overlaps an `api` scrobble).
 pub async fn store_in(
     conn: &mut PgConnection,
     user_id: i64,
@@ -58,34 +84,27 @@ pub async fn store_in(
     source: Source,
     s: &NewScrobble,
 ) -> anyhow::Result<bool> {
-    let source = match source {
-        Source::Api => "api",
-        Source::Import => "import",
+    let (sql, source) = match source {
+        Source::Api => (INSERT_API, "api"),
+        Source::Import => (INSERT_IMPORT, "import"),
     };
-    let r = sqlx::query(
-        "INSERT INTO scrobbles
-           (user_id, played_at, artist, track, album, album_artist, track_number,
-            duration_secs, mbid, chosen_by_user, source, application_id,
-            artist_norm, track_norm)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-         ON CONFLICT (user_id, played_at, artist_norm, track_norm) DO NOTHING",
-    )
-    .bind(user_id)
-    .bind(s.played_at)
-    .bind(&s.artist)
-    .bind(&s.track)
-    .bind(&s.album)
-    .bind(&s.album_artist)
-    .bind(s.track_number)
-    .bind(s.duration_secs)
-    .bind(&s.mbid)
-    .bind(s.chosen_by_user)
-    .bind(source)
-    .bind(app_id)
-    .bind(normalise(&s.artist))
-    .bind(normalise(&s.track))
-    .execute(conn)
-    .await?;
+    let r = sqlx::query(sql)
+        .bind(user_id)
+        .bind(s.played_at)
+        .bind(&s.artist)
+        .bind(&s.track)
+        .bind(&s.album)
+        .bind(&s.album_artist)
+        .bind(s.track_number)
+        .bind(s.duration_secs)
+        .bind(&s.mbid)
+        .bind(s.chosen_by_user)
+        .bind(source)
+        .bind(app_id)
+        .bind(normalise(&s.artist))
+        .bind(normalise(&s.track))
+        .execute(conn)
+        .await?;
     Ok(r.rows_affected() == 1)
 }
 
@@ -109,6 +128,18 @@ pub async fn love(
     track: &str,
     now: DateTime<Utc>,
 ) -> anyhow::Result<()> {
+    let mut conn = db.acquire().await?;
+    love_in(&mut conn, user_id, artist, track, now).await
+}
+
+/// `love` on a connection (or inside a transaction).
+pub async fn love_in(
+    conn: &mut PgConnection,
+    user_id: i64,
+    artist: &str,
+    track: &str,
+    loved_at: DateTime<Utc>,
+) -> anyhow::Result<()> {
     sqlx::query(
         "INSERT INTO loves (user_id, artist_norm, track_norm, artist, track, loved_at)
          VALUES ($1,$2,$3,$4,$5,$6)
@@ -121,8 +152,8 @@ pub async fn love(
     .bind(normalise(track))
     .bind(artist)
     .bind(track)
-    .bind(now)
-    .execute(db)
+    .bind(loved_at)
+    .execute(conn)
     .await?;
     Ok(())
 }

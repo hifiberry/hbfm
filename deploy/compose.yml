@@ -1,0 +1,34 @@
+# Run from this directory: `docker compose up -d`.
+# Copy hbfm.env.example to hbfm.env and edit it first.
+name: hbfm
+
+services:
+  hbfm:
+    image: ${HBFM_IMAGE:-hbfm:latest}
+    build:
+      context: ..
+    env_file: hbfm.env
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    # Above the app's 10 s bound for stopping its background tasks.
+    stop_grace_period: 20s
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  db:
+    image: postgres:18-alpine
+    # POSTGRES_USER, POSTGRES_PASSWORD and POSTGRES_DB come from hbfm.env.
+    env_file: hbfm.env
+    restart: unless-stopped
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  db-data:

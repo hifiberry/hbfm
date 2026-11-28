@@ -2,13 +2,14 @@
 
 use askama::Template;
 use axum::{
-    extract::{Path, Query, State},
+    extract::{ConnectInfo, Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Redirect, Response},
-    Form,
+    Extension, Form,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
+use std::net::SocketAddr;
 
 use super::session::{self, CurrentUser};
 use crate::api::auth::{approve_token, ApproveError};
@@ -36,6 +37,14 @@ struct ApprovePage<'a> {
 struct ApprovedPage;
 
 #[derive(Template)]
+#[template(path = "deleted.html")]
+struct DeletedPage;
+
+#[derive(Template)]
+#[template(path = "privacy.html")]
+struct PrivacyPage;
+
+#[derive(Template)]
 #[template(path = "error.html")]
 struct ErrorPage<'a> {
     message: &'a str,
@@ -61,6 +70,10 @@ pub(super) fn unavailable() -> Response {
         StatusCode::SERVICE_UNAVAILABLE,
         "Something went wrong on our side, try again later.",
     )
+}
+
+pub async fn privacy() -> Response {
+    render(StatusCode::OK, PrivacyPage)
 }
 
 #[derive(Deserialize)]
@@ -91,6 +104,7 @@ pub struct LoginForm {
 
 pub async fn login(
     State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Form(form): Form<LoginForm>,
 ) -> Response {
@@ -107,6 +121,22 @@ pub async fn login(
             },
         )
     };
+
+    let ip = crate::ratelimit::client_ip(
+        &headers,
+        peer.map(|Extension(ConnectInfo(a))| a),
+        state.config.trust_forwarded,
+    );
+    if !state
+        .limits
+        .check_login(ip, &form.login, state.clock.now())
+        .await
+    {
+        return page(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many login attempts. Try again in a few minutes.",
+        );
+    }
 
     let found = users::authenticate(&state.db, &*state.login, &form.login, &form.password).await;
     let provider_user = match found {
@@ -516,6 +546,40 @@ pub async fn change_username(
     }
 }
 
+#[derive(Deserialize)]
+pub struct DeleteForm {
+    #[serde(default)]
+    confirm: String,
+}
+
+pub async fn delete_account(
+    State(state): State<AppState>,
+    _origin: session::SameOrigin,
+    CurrentUser(user): CurrentUser,
+    Form(form): Form<DeleteForm>,
+) -> Response {
+    if form.confirm.trim() != user.username {
+        return account_page(
+            &state,
+            StatusCode::BAD_REQUEST,
+            &user.username,
+            user.id,
+            None,
+            Some("Type your username to confirm."),
+        )
+        .await;
+    }
+    if let Err(e) = crate::anonymise::anonymise(&state, user.id).await {
+        tracing::error!("could not delete an account: {e}");
+        return unavailable();
+    }
+    (
+        [(header::SET_COOKIE, session::clear_cookie(&state.config))],
+        render(StatusCode::OK, DeletedPage),
+    )
+        .into_response()
+}
+
 pub async fn revoke_session(
     State(state): State<AppState>,
     _origin: session::SameOrigin,
@@ -544,4 +608,196 @@ pub async fn revoke_session(
             unavailable()
         }
     }
+}
+
+#[derive(Template)]
+#[template(path = "import.html")]
+struct ImportPage<'a> {
+    username: &'a str,
+    available: bool,
+    refresh: bool,
+    retry: bool,
+    loved_note: bool,
+    status_line: Option<String>,
+    job_error: Option<String>,
+    form_error: Option<&'a str>,
+    prefill: &'a str,
+}
+
+fn import_unavailable(username: &str, status: StatusCode) -> Response {
+    render(
+        status,
+        ImportPage {
+            username,
+            available: false,
+            refresh: false,
+            retry: false,
+            loved_note: false,
+            status_line: None,
+            job_error: None,
+            form_error: None,
+            prefill: "",
+        },
+    )
+}
+
+async fn import_view(
+    state: &AppState,
+    http: StatusCode,
+    user: &users::User,
+    form_error: Option<&str>,
+    prefill: Option<&str>,
+) -> Response {
+    let job = match crate::import::status(&state.db, user.id).await {
+        Ok(j) => j,
+        Err(e) => {
+            tracing::warn!("could not load import status: {e}");
+            return unavailable();
+        }
+    };
+    let name = |j: &crate::import::JobStatus| j.lastfm_username.clone().unwrap_or_default();
+    let mut page = ImportPage {
+        username: &user.username,
+        available: true,
+        refresh: false,
+        retry: false,
+        loved_note: false,
+        status_line: None,
+        job_error: None,
+        form_error,
+        prefill: prefill.unwrap_or(""),
+    };
+    let last_name;
+    if let Some(j) = &job {
+        last_name = name(j);
+        match j.status.as_str() {
+            "queued" | "running" => {
+                page.refresh = true;
+                page.status_line = Some(match j.total_pages {
+                    Some(total) => format!(
+                        "Importing {last_name}: page {} of {total}, {} plays so far.",
+                        j.pages_done, j.imported
+                    ),
+                    None => format!("Importing {last_name}: starting\u{2026}"),
+                });
+            }
+            "done" => {
+                page.loved_note = true;
+                page.status_line = Some(format!("Imported {} plays from {last_name}.", j.imported));
+            }
+            "failed" => {
+                page.retry = true;
+                page.job_error = j.error.clone();
+                if prefill.is_none() {
+                    page.prefill = &last_name;
+                }
+            }
+            _ => {}
+        }
+    }
+    render(http, page)
+}
+
+pub async fn import_page(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+) -> Response {
+    if state.lastfm.is_none() {
+        return import_unavailable(&user.username, StatusCode::OK);
+    }
+    import_view(&state, StatusCode::OK, &user, None, None).await
+}
+
+#[derive(Deserialize)]
+pub struct ImportForm {
+    #[serde(default)]
+    lastfm_username: String,
+}
+
+pub async fn import_start(
+    State(state): State<AppState>,
+    _origin: session::SameOrigin,
+    CurrentUser(user): CurrentUser,
+    Form(form): Form<ImportForm>,
+) -> Response {
+    if state.lastfm.is_none() {
+        return import_unavailable(&user.username, StatusCode::SERVICE_UNAVAILABLE);
+    }
+    match crate::import::start(&state.db, &*state.clock, user.id, &form.lastfm_username).await {
+        Ok(()) => Redirect::to("/account/import").into_response(),
+        Err(e) if e.downcast_ref::<crate::import::ImportError>().is_some() => {
+            import_view(
+                &state,
+                StatusCode::BAD_REQUEST,
+                &user,
+                Some("That is not a valid Last.fm username."),
+                Some(&form.lastfm_username),
+            )
+            .await
+        }
+        Err(e) => {
+            tracing::warn!("could not start import: {e}");
+            unavailable()
+        }
+    }
+}
+
+fn download(
+    state: &AppState,
+    user: &users::User,
+    ext: &str,
+    mime: &'static str,
+    body: axum::body::Body,
+) -> Response {
+    let day = state.clock.now().format("%Y%m%d");
+    (
+        [
+            (header::CONTENT_TYPE, mime.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!(
+                    "attachment; filename=\"hbfm-{}-{day}.{ext}\"",
+                    user.username
+                ),
+            ),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+/// The 429 page when no export slot is free.
+fn export_busy() -> Response {
+    let mut r = error_page(
+        StatusCode::TOO_MANY_REQUESTS,
+        "An export is already running. Try again in a minute.",
+    );
+    r.headers_mut()
+        .insert(header::RETRY_AFTER, header::HeaderValue::from_static("60"));
+    r
+}
+
+pub async fn export_json(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+) -> Response {
+    let Some(permit) = state.exports.try_acquire(user.id) else {
+        return export_busy();
+    };
+    let body = crate::export::json_body(
+        permit,
+        state.db.clone(),
+        user.id,
+        user.username.clone(),
+        state.clock.now(),
+    );
+    download(&state, &user, "json", "application/json", body)
+}
+
+pub async fn export_csv(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> Response {
+    let Some(permit) = state.exports.try_acquire(user.id) else {
+        return export_busy();
+    };
+    let body = crate::export::csv_body(permit, state.db.clone(), user.id);
+    download(&state, &user, "csv", "text/csv; charset=utf-8", body)
 }

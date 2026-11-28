@@ -1,10 +1,17 @@
+pub mod anonymise;
 pub mod api;
 pub mod apps;
 pub mod cache;
 pub mod config;
+pub mod export;
+pub mod import;
+pub mod lastfm;
 pub mod login;
+pub mod mail;
+pub mod maintenance;
 pub mod normalise;
 pub mod nowplaying;
+pub mod ratelimit;
 pub mod scrobbles;
 pub mod state;
 pub mod users;

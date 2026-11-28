@@ -1,24 +1,28 @@
 # TODO
 
-## Plan 2: import, export, anonymisation, account following, operations
+## Before launch
 
-The core server (plan 1, `docs/plans/2026-11-28-hbfm-core.md`) is built. Still
-to plan and build, per the design (`docs/design/2026-11-28-hbfm-design.md`):
-the Last.fm import job (with the ±5-minute overlap dedup), export as JSON and
-CSV, account anonymisation, the daily check against the login provider,
-rate limits (error 29), the privacy policy page, and deployment (containers,
-backups kept 30 days). Things the code already expects of it:
+Plan 2 is built (`docs/plans/2026-11-28-hbfm-plan2.md`). Still needed before
+the service goes live:
 
-- Anonymisation clears `provider_user_id` in the same transaction that sets
-  `deleted_at`, and calls `forget_user_sessions` for the user.
-- The importer calls `forget_history_head` after storing plays.
-- The reverse proxy must not log query strings (`auth.getMobileSession`
-  accepts GET, so a password can be in one).
-- Expired `auth_tokens` and unused `applications` rows need cleanup.
+- **Login provider:** give hbfm its own shared secret on the hifiberry.com
+  login endpoint, and confirm the user-lookup contract (200 = exists,
+  404 = gone) before setting `HBFM_LOGIN_USER_URL`.
+- **Privacy page:** legal review, then remove the Draft banner. Fix one
+  wording first: the Last.fm username is kept with the import until another
+  import starts or the account is deleted, not only "while the import is set
+  up".
+- **Mail:** send one real notice through the chosen SMTP service (never
+  tested against a real server).
+- **Host:** an EU server, a TLS reverse proxy that appends X-Forwarded-For
+  and logs no query strings, and a daily cron for `deploy/backup.sh`. Steps
+  are in `deploy/README.md`.
+- **audiocontrol:** register its key (`hbfm app add audiocontrol`) and add
+  the API root and auth-page settings in hifiberry/acr.
+- **Owner decisions:** the per-username login limit lets anyone lock a known
+  user out for 15 minutes (devices included); rate limits key IPv6 per /128.
 
-Plan written: `docs/plans/2026-11-28-hbfm-plan2.md` (9 tasks). Resume by executing it.
-
-## Small follow-ups from the core review
+## Small follow-ups from the reviews
 
 None of these block anything; pick them up when touching the code nearby.
 
@@ -34,3 +38,9 @@ None of these block anything; pick them up when touching the code nearby.
 - One global cache epoch: any scrobble discards concurrent cache fills.
 - Tests: `album=""` → NULL, a successful lookup by `user=`, the web half of
   the rename invalidation, web-session expiry on cache hits.
+- `HBFM_DB_POOL_SIZE` accepts 1 or 2, which two exports can exhaust; require
+  more than the export cap (2) or document a minimum.
+- A newly gone account is marked missing from the row read at the start of
+  the daily run; a login in between gets its new session revoked once.
+- The export cap is per process; a stalled reader keeps its slot until the
+  connection drops.

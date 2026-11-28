@@ -72,7 +72,10 @@ pub async fn find_or_create(
     p: &ProviderUser,
     typed_login: &str,
 ) -> anyhow::Result<User> {
-    let refreshed: Option<User> = sqlx::query_as("UPDATE users SET email = $2, display_name = $3
+    // A successful login proves the provider account exists, so a pending
+    // disappearance (and its deletion notice) is called off.
+    let refreshed: Option<User> = sqlx::query_as("UPDATE users SET email = $2, display_name = $3,
+                missing_since = NULL, deletion_notice_sent_at = NULL
          WHERE provider_user_id = $1 AND deleted_at IS NULL RETURNING id, username, email, display_name")
     .bind(p.id)
     .bind(&p.email)

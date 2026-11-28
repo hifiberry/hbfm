@@ -71,6 +71,10 @@ fn state_of(app: &TestApp) -> hbfm::AppState {
         login: app.login.clone(),
         caches: hbfm::cache::Caches::default(),
         now_playing: hbfm::nowplaying::NowPlaying::default(),
+        limits: Default::default(),
+        lastfm: None,
+        mailer: None,
+        exports: Default::default(),
     }
 }
 

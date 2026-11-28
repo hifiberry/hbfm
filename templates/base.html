@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}hbfm{% endblock %}</title>
+{% block head %}{% endblock %}
 <style>
   body { font: 16px/1.5 system-ui, sans-serif; color: #222; background: #f6f6f4; margin: 0; }
   main { max-width: 40rem; margin: 3rem auto; padding: 1.5rem; background: #fff; border: 1px solid #ddd; border-radius: 6px; }
@@ -19,6 +20,8 @@
   .muted { color: #666; }
   .loved { color: #c03; }
   .notice { color: #060; font-weight: bold; }
+  footer { max-width: 40rem; margin: -2rem auto 2rem; padding: 0 1.5rem; font-size: 0.85rem; }
+  footer a { color: #666; }
   .error { color: #a00; font-weight: bold; }
 </style>
 </head>
@@ -27,5 +30,6 @@
 {% block nav %}{% endblock %}
 {% block content %}{% endblock %}
 </main>
+<footer><a href="/privacy">Privacy</a></footer>
 </body>
 </html>

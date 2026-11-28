@@ -236,6 +236,7 @@ fn status_for(code: u16) -> StatusCode {
     match code {
         4 | 9 | 10 | 13 | 14 | 15 | 26 => StatusCode::FORBIDDEN,
         8 => StatusCode::INTERNAL_SERVER_ERROR,
+        29 => StatusCode::TOO_MANY_REQUESTS,
         _ => StatusCode::BAD_REQUEST,
     }
 }
