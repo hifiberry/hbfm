@@ -5,6 +5,7 @@ use sqlx::PgPool;
 
 use crate::cache::Caches;
 use crate::config::Config;
+use crate::export::ExportSlots;
 use crate::lastfm::LastfmSource;
 use crate::login::LoginProvider;
 use crate::mail::Mailer;
@@ -36,4 +37,6 @@ pub struct AppState {
     pub lastfm: Option<Arc<dyn LastfmSource>>,
     /// Outgoing mail; `None` unless both SMTP URL and sender are configured.
     pub mailer: Option<Arc<dyn Mailer>>,
+    /// Running exports; caps how many hold a database connection at once.
+    pub exports: ExportSlots,
 }

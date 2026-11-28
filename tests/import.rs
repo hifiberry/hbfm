@@ -166,6 +166,7 @@ async fn import_resumes_after_restart(pool: PgPool) {
         limits: Default::default(),
         lastfm: Some(app.lastfm.clone()),
         mailer: None,
+        exports: Default::default(),
     };
     drain(&restarted).await;
 

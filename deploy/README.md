@@ -61,6 +61,7 @@ Every variable lives in `hbfm.env`; `hbfm.env.example` has the template.
 | `HBFM_LOGIN_USER_URL` | no | User lookup URL containing `{id}`; enables the daily account check. See below. |
 | `HBFM_SMTP_URL` | no | Outgoing mail, `smtps://user:pass@host:port`. Needs `HBFM_MAIL_FROM` too. |
 | `HBFM_MAIL_FROM` | no | Sender address of notice emails. |
+| `HBFM_DB_POOL_SIZE` | no | Maximum database connections, default `10`. A running export holds one for the whole download; at most 2 exports run at once (one per user), further ones get "try again in a minute". |
 
 Without both mail variables, notice emails are disabled.
 

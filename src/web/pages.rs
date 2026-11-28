@@ -766,11 +766,26 @@ fn download(
         .into_response()
 }
 
+/// The 429 page when no export slot is free.
+fn export_busy() -> Response {
+    let mut r = error_page(
+        StatusCode::TOO_MANY_REQUESTS,
+        "An export is already running. Try again in a minute.",
+    );
+    r.headers_mut()
+        .insert(header::RETRY_AFTER, header::HeaderValue::from_static("60"));
+    r
+}
+
 pub async fn export_json(
     State(state): State<AppState>,
     CurrentUser(user): CurrentUser,
 ) -> Response {
+    let Some(permit) = state.exports.try_acquire(user.id) else {
+        return export_busy();
+    };
     let body = crate::export::json_body(
+        permit,
         state.db.clone(),
         user.id,
         user.username.clone(),
@@ -780,6 +795,9 @@ pub async fn export_json(
 }
 
 pub async fn export_csv(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> Response {
-    let body = crate::export::csv_body(state.db.clone(), user.id);
+    let Some(permit) = state.exports.try_acquire(user.id) else {
+        return export_busy();
+    };
+    let body = crate::export::csv_body(permit, state.db.clone(), user.id);
     download(&state, &user, "csv", "text/csv; charset=utf-8", body)
 }

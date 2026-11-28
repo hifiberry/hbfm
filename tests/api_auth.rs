@@ -74,6 +74,7 @@ fn state_of(app: &TestApp) -> hbfm::AppState {
         limits: Default::default(),
         lastfm: None,
         mailer: None,
+        exports: Default::default(),
     }
 }
 

@@ -4,6 +4,11 @@
 //! channel; the response body is the receiving end. A database error
 //! mid-stream ends the body with an error so the download is visibly broken
 //! rather than silently truncated.
+//!
+//! Each export holds a pooled database connection for as long as the
+//! download runs, so [`ExportSlots`] caps how many run at once: globally and
+//! one per user. The slot is held by the spawned task and freed when the
+//! task ends, which is also when the client goes away (the next send fails).
 
 use axum::body::Body;
 use bytes::Bytes;
@@ -12,7 +17,9 @@ use futures_util::{Stream, TryStreamExt};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::io;
+use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::{self, Sender};
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -43,6 +50,57 @@ const PLAYS_SQL: &str = "SELECT s.played_at, s.artist, s.track, s.album, s.album
 
 const LOVES_SQL: &str = "SELECT artist, track, loved_at FROM loves
      WHERE user_id = $1 ORDER BY loved_at ASC, artist_norm, track_norm";
+
+/// Exports running at the same time, across all users.
+pub const MAX_EXPORTS: usize = 2;
+
+/// The users with an export running; at most `max` at once, one each.
+#[derive(Clone)]
+pub struct ExportSlots {
+    running: Arc<Mutex<HashSet<i64>>>,
+    max: usize,
+}
+
+impl Default for ExportSlots {
+    fn default() -> Self {
+        ExportSlots::new(MAX_EXPORTS)
+    }
+}
+
+impl ExportSlots {
+    pub fn new(max: usize) -> ExportSlots {
+        ExportSlots {
+            running: Arc::default(),
+            max,
+        }
+    }
+
+    /// A slot for `user_id`, or `None` when this user already has an export
+    /// running or all slots are taken.
+    pub fn try_acquire(&self, user_id: i64) -> Option<ExportPermit> {
+        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        if running.len() >= self.max || !running.insert(user_id) {
+            return None;
+        }
+        Some(ExportPermit {
+            slots: self.clone(),
+            user_id,
+        })
+    }
+}
+
+/// A taken export slot; dropping it frees the slot.
+pub struct ExportPermit {
+    slots: ExportSlots,
+    user_id: i64,
+}
+
+impl Drop for ExportPermit {
+    fn drop(&mut self) {
+        let mut running = self.slots.running.lock().unwrap_or_else(|e| e.into_inner());
+        running.remove(&self.user_id);
+    }
+}
 
 pub fn rfc3339(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
@@ -79,13 +137,22 @@ fn log_error(e: &sqlx::Error) {
     tracing::warn!("export stopped on a database error: {e}");
 }
 
-fn body_from(
+/// Spawn `producer` and stream what it sends. `permit` is held by the task
+/// until the producer is done (finished, failed, or the receiver went away)
+/// and dropped before the channel closes, so a client that has read the
+/// whole body can start the next export at once.
+fn body_from<P: Send + 'static>(
+    permit: P,
     producer: impl FnOnce(Sender<Chunk>) -> futures_util::future::BoxFuture<'static, ()>
         + Send
         + 'static,
 ) -> Body {
     let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
-    tokio::spawn(producer(tx));
+    tokio::spawn(async move {
+        producer(tx.clone()).await;
+        drop(permit);
+        drop(tx);
+    });
     Body::from_stream(ReceiverStream::new(rx))
 }
 
@@ -134,8 +201,8 @@ async fn send_text(tx: &Sender<Chunk>, s: String) -> Result<(), ()> {
     tx.send(Ok(Bytes::from(s))).await.map_err(|_| ())
 }
 
-pub fn csv_body(pool: PgPool, user_id: i64) -> Body {
-    body_from(move |tx| {
+pub fn csv_body(permit: ExportPermit, pool: PgPool, user_id: i64) -> Body {
+    body_from(permit, move |tx| {
         Box::pin(async move {
             let _ = csv_task(pool, user_id, &tx).await;
         })
@@ -176,8 +243,14 @@ async fn csv_task(pool: PgPool, user_id: i64, tx: &Sender<Chunk>) -> Result<(), 
     .await
 }
 
-pub fn json_body(pool: PgPool, user_id: i64, username: String, exported_at: DateTime<Utc>) -> Body {
-    body_from(move |tx| {
+pub fn json_body(
+    permit: ExportPermit,
+    pool: PgPool,
+    user_id: i64,
+    username: String,
+    exported_at: DateTime<Utc>,
+) -> Body {
+    body_from(permit, move |tx| {
         Box::pin(async move {
             let _ = json_task(pool, user_id, username, exported_at, &tx).await;
         })
@@ -257,7 +330,7 @@ mod tests {
     use http_body_util::BodyExt;
 
     async fn collect_pumped(items: Vec<Result<u32, sqlx::Error>>) -> Result<Bytes, axum::Error> {
-        let body = body_from(move |tx| {
+        let body = body_from((), move |tx| {
             Box::pin(async move {
                 let _ = pump(stream::iter(items), |n, _| format!("{n}\n"), &tx).await;
             })

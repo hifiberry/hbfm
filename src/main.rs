@@ -53,15 +53,22 @@ fn init_logging() {
 
 async fn connect() -> anyhow::Result<sqlx::PgPool> {
     let config = Config::from_env()?;
-    let db = sqlx::PgPool::connect(&config.database_url).await?;
+    open_pool(&config).await
+}
+
+/// Connect with `HBFM_DB_POOL_SIZE` connections at most and migrate.
+async fn open_pool(config: &Config) -> anyhow::Result<sqlx::PgPool> {
+    let db = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(config.db_pool_size)
+        .connect(&config.database_url)
+        .await?;
     hbfm::MIGRATOR.run(&db).await?;
     Ok(db)
 }
 
 async fn serve() -> anyhow::Result<()> {
     let config = Config::from_env()?;
-    let db = sqlx::PgPool::connect(&config.database_url).await?;
-    hbfm::MIGRATOR.run(&db).await?;
+    let db = open_pool(&config).await?;
     let bind = config.bind;
     let login = HttpLoginProvider::new(
         config.login_url.clone(),
@@ -93,6 +100,7 @@ async fn serve() -> anyhow::Result<()> {
         limits: Default::default(),
         lastfm,
         mailer,
+        exports: Default::default(),
     };
     // Cancelled on SIGTERM or Ctrl-C: stops the background tasks and starts
     // the graceful shutdown of the HTTP server.

@@ -316,6 +316,7 @@ pub fn test_config() -> Config {
         smtp_url: None,
         mail_from: None,
         trust_forwarded: false,
+        db_pool_size: 10,
     }
 }
 
@@ -356,6 +357,7 @@ impl TestApp {
             limits,
             lastfm: Some(lastfm.clone()),
             mailer: Some(mailer.clone()),
+            exports: Default::default(),
         };
         TestApp {
             router: hbfm::router(state.clone()),

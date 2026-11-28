@@ -182,3 +182,102 @@ async fn large_export_streams(pool: PgPool) {
         .await;
     assert_eq!(r.body.matches("\r\n").count(), 5001);
 }
+
+/// Enough plays that an unread export fills its channel and keeps running.
+async fn many_plays(app: &TestApp, uid: i64) {
+    sqlx::query(
+        "INSERT INTO scrobbles (user_id, played_at, artist, track, source, artist_norm, track_norm)
+         SELECT $1, to_timestamp($2 + g), 'Art', 't' || g, 'api', 'art', 't' || g FROM generate_series(1, 20000) g",
+    )
+    .bind(uid)
+    .bind(T0)
+    .execute(&app.db)
+    .await
+    .unwrap();
+}
+
+/// Start an export and return the response without reading its body.
+async fn start_export(app: &TestApp, path: &str, cookie: &str) -> axum::response::Response {
+    use tower::ServiceExt;
+    let req = axum::http::Request::get(path)
+        .header("cookie", cookie)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    app.router.clone().oneshot(req).await.unwrap()
+}
+
+const BUSY: &str = "An export is already running. Try again in a minute.";
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn second_export_of_the_same_user_is_refused(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let (uid, cookie) = user_with_cookie(&app, 1, "alice").await;
+    many_plays(&app, uid).await;
+    let running = start_export(&app, "/account/export.json", &cookie).await;
+    assert_eq!(running.status(), StatusCode::OK);
+    for path in ["/account/export.json", "/account/export.csv"] {
+        let r = app.get_with(path, &[("cookie", &cookie)]).await;
+        assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        assert!(r.body.contains(BUSY), "{}", r.body);
+        assert!(!r.headers.contains_key("content-disposition"));
+    }
+    drop(running);
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn third_export_is_refused_while_two_run(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let (a, alice) = user_with_cookie(&app, 1, "alice").await;
+    let (b, bob) = user_with_cookie(&app, 2, "bob").await;
+    let (_, carol) = user_with_cookie(&app, 3, "carol").await;
+    many_plays(&app, a).await;
+    many_plays(&app, b).await;
+    let first = start_export(&app, "/account/export.csv", &alice).await;
+    let second = start_export(&app, "/account/export.json", &bob).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(second.status(), StatusCode::OK);
+    let r = app
+        .get_with("/account/export.json", &[("cookie", &carol)])
+        .await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(r.body.contains(BUSY), "{}", r.body);
+    drop((first, second));
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn finished_export_frees_its_slot(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let (uid, cookie) = user_with_cookie(&app, 1, "alice").await;
+    many_plays(&app, uid).await;
+    for _ in 0..3 {
+        let r = app
+            .get_with("/account/export.csv", &[("cookie", &cookie)])
+            .await;
+        assert_eq!(r.status, StatusCode::OK);
+        assert_eq!(r.body.matches("\r\n").count(), 20001);
+    }
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn dropped_download_frees_its_slot(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let (uid, cookie) = user_with_cookie(&app, 1, "alice").await;
+    many_plays(&app, uid).await;
+    let running = start_export(&app, "/account/export.json", &cookie).await;
+    assert_eq!(running.status(), StatusCode::OK);
+    let r = app
+        .get_with("/account/export.json", &[("cookie", &cookie)])
+        .await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    // The client goes away: the export task notices on its next send.
+    drop(running);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let r = start_export(&app, "/account/export.json", &cookie).await;
+        if r.status() == StatusCode::OK {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "slot never freed");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
