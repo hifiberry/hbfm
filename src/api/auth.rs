@@ -140,7 +140,7 @@ fn session_node(username: &str, key: &str) -> Node {
         vec![
             Node::text("name", username),
             Node::text("key", key),
-            Node::text("subscriber", "0"),
+            Node::int("subscriber", 0),
         ],
     )
 }

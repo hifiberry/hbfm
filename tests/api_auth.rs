@@ -328,7 +328,7 @@ async fn json_session_shape(pool: PgPool) {
     let sk = v["session"]["key"].as_str().unwrap();
     assert_eq!(
         v,
-        serde_json::json!({"session":{"name":"alice","key":sk,"subscriber":"0"}})
+        serde_json::json!({"session":{"name":"alice","key":sk,"subscriber":0}})
     );
 }
 

@@ -26,6 +26,8 @@ pub enum Node {
         children: Vec<Node>,
         arrays: Vec<String>,
     },
+    /// An integer: a JSON number, but element text in XML.
+    Int { name: String, value: i64 },
 }
 
 impl Node {
@@ -34,6 +36,13 @@ impl Node {
             name: name.into(),
             attrs: vec![],
             text: text.into(),
+        }
+    }
+
+    pub fn int(name: impl Into<String>, value: i64) -> Node {
+        Node::Int {
+            name: name.into(),
+            value,
         }
     }
 
@@ -49,6 +58,7 @@ impl Node {
     pub fn attr(mut self, k: impl Into<String>, v: impl Into<String>) -> Node {
         match &mut self {
             Node::Text { attrs, .. } | Node::Elem { attrs, .. } => attrs.push((k.into(), v.into())),
+            Node::Int { .. } => {}
         }
         self
     }
@@ -63,12 +73,13 @@ impl Node {
 
     fn name(&self) -> &str {
         match self {
-            Node::Text { name, .. } | Node::Elem { name, .. } => name,
+            Node::Text { name, .. } | Node::Elem { name, .. } | Node::Int { name, .. } => name,
         }
     }
 
     fn to_json(&self) -> Value {
         match self {
+            Node::Int { value, .. } => Value::from(*value),
             Node::Text { attrs, text, .. } => {
                 if attrs.is_empty() {
                     Value::String(text.clone())
@@ -118,8 +129,10 @@ impl Node {
     }
 
     fn write_xml(&self, out: &mut String) {
+        let no_attrs = Vec::new();
         let (name, attrs) = match self {
             Node::Text { name, attrs, .. } | Node::Elem { name, attrs, .. } => (name, attrs),
+            Node::Int { name, .. } => (name, &no_attrs),
         };
         out.push('<');
         out.push_str(name);
@@ -131,6 +144,13 @@ impl Node {
             out.push('"');
         }
         match self {
+            Node::Int { value, .. } => {
+                out.push('>');
+                out.push_str(&value.to_string());
+                out.push_str("</");
+                out.push_str(name);
+                out.push('>');
+            }
             Node::Text { text, .. } => {
                 out.push('>');
                 escape_into(text, out, false);
