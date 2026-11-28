@@ -176,6 +176,79 @@ async fn account_back_clears_missing(pool: PgPool) {
     assert!(since.is_none() && notice.is_none());
 }
 
+async fn flags(
+    app: &TestApp,
+    uid: i64,
+) -> (
+    Option<chrono::DateTime<chrono::Utc>>,
+    Option<chrono::DateTime<chrono::Utc>>,
+) {
+    sqlx::query_as("SELECT missing_since, deletion_notice_sent_at FROM users WHERE id = $1")
+        .bind(uid)
+        .fetch_one(&app.db)
+        .await
+        .unwrap()
+}
+
+fn alice_provider() -> ProviderUser {
+    ProviderUser {
+        id: 1,
+        email: "alice@example.com".into(),
+        name: Some("alice".into()),
+        slug: Some("alice".into()),
+    }
+}
+
+#[sqlx::test]
+async fn login_during_grace_clears_missing(pool: PgPool) {
+    let app = app(pool);
+    let uid = user(&app, 1, "alice").await;
+    app.login.set_existence(1, Existence::Gone);
+    daily(&app.state).await.unwrap();
+    let (since, notice) = flags(&app, uid).await;
+    assert!(since.is_some() && notice.is_some());
+
+    app.clock.advance(Duration::days(10));
+    let again = hbfm::users::find_or_create(&app.db, &alice_provider(), "alice")
+        .await
+        .unwrap();
+    assert_eq!(again.id, uid);
+    assert_eq!(flags(&app, uid).await, (None, None));
+}
+
+/// The act step re-reads the user: a login between the lookups and the act
+/// (which clears the flags) keeps the account.
+#[sqlx::test]
+async fn login_between_lookup_and_act_prevents_anonymisation(pool: PgPool) {
+    let app = app(pool);
+    let alice = user(&app, 1, "alice").await;
+    user(&app, 2, "bob").await;
+    app.login.set_existence(1, Existence::Gone);
+    daily(&app.state).await.unwrap();
+    app.clock.advance(Duration::days(31));
+
+    // Pass 1 has read alice's row once bob's lookup is reached.
+    let (reached, resume) = app.login.pause_lookup(2);
+    let state = app.state.clone();
+    let run = tokio::spawn(async move { daily(&state).await });
+    reached.await.unwrap();
+    hbfm::users::find_or_create(&app.db, &alice_provider(), "alice")
+        .await
+        .unwrap();
+    resume.send(()).unwrap();
+    let s = run.await.unwrap().unwrap();
+
+    assert_eq!(s.anonymised, 0);
+    let (deleted, email): (Option<chrono::DateTime<chrono::Utc>>, Option<String>) =
+        sqlx::query_as("SELECT deleted_at, email FROM users WHERE id = $1")
+            .bind(alice)
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+    assert!(deleted.is_none());
+    assert_eq!(email.as_deref(), Some("alice@example.com"));
+}
+
 #[sqlx::test]
 async fn provider_error_skips_user(pool: PgPool) {
     let app = app(pool);

@@ -53,7 +53,13 @@ pub struct FakeLogin {
     down: Mutex<bool>,
     existence: Mutex<HashMap<i64, Existence>>,
     calls: std::sync::atomic::AtomicUsize,
+    lookup_pause: Mutex<Option<(i64, LookupPause)>>,
 }
+
+type LookupPause = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
 
 impl FakeLogin {
     pub fn add(&self, login_or_email: &str, password: &str, user: ProviderUser) {
@@ -85,6 +91,21 @@ impl FakeLogin {
     /// Answer for lookups of one provider id; unset ids exist.
     pub fn set_existence(&self, provider_user_id: i64, e: Existence) {
         self.existence.lock().unwrap().insert(provider_user_id, e);
+    }
+
+    /// Make the next lookup of `provider_user_id` stop until released: the
+    /// receiver fires once the lookup is waiting, the sender lets it go on.
+    pub fn pause_lookup(
+        &self,
+        provider_user_id: i64,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+        *self.lookup_pause.lock().unwrap() = Some((provider_user_id, (reached_tx, resume_rx)));
+        (reached_rx, resume_tx)
     }
 }
 
@@ -123,6 +144,17 @@ impl hbfm::mail::Mailer for FakeMailer {
 #[async_trait]
 impl LoginProvider for FakeLogin {
     async fn user_exists(&self, provider_user_id: i64) -> Result<bool, LoginError> {
+        let pause = {
+            let mut p = self.lookup_pause.lock().unwrap();
+            match p.as_ref() {
+                Some((id, _)) if *id == provider_user_id => p.take().map(|(_, pause)| pause),
+                _ => None,
+            }
+        };
+        if let Some((reached, resume)) = pause {
+            let _ = reached.send(());
+            let _ = resume.await;
+        }
         match self.existence.lock().unwrap().get(&provider_user_id) {
             None | Some(Existence::Exists) => Ok(true),
             Some(Existence::Gone) => Ok(false),

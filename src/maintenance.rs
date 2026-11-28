@@ -209,8 +209,12 @@ async fn handle_gone(state: &AppState, row: &Row, summary: &mut Summary) -> anyh
     }
     match row.deletion_notice_sent_at {
         Some(sent) if sent <= now - chrono::Duration::days(GRACE_DAYS) => {
-            crate::anonymise::anonymise(state, row.id).await?;
-            summary.anonymised += 1;
+            // `row` was read before the lookups; the account is read again
+            // under lock, since a login meanwhile calls the deletion off.
+            let cutoff = now - chrono::Duration::days(GRACE_DAYS);
+            if crate::anonymise::anonymise_after_grace(state, row.id, cutoff).await? {
+                summary.anonymised += 1;
+            }
         }
         Some(_) => {}
         None => notified = send_notice(state, row, now).await,

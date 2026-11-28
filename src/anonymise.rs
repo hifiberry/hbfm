@@ -1,5 +1,7 @@
 //! Account deletion by anonymisation: the person goes, their plays stay.
 
+use chrono::{DateTime, Utc};
+
 use crate::apps::random_hex;
 use crate::state::AppState;
 
@@ -7,17 +9,53 @@ use crate::state::AppState;
 /// what the caches and the now-playing state still hold. Plays and loves
 /// are left alone. An account that is already anonymised is left as it is.
 pub async fn anonymise(state: &AppState, user_id: i64) -> anyhow::Result<()> {
+    anonymise_checked(state, user_id, None).await.map(|_| ())
+}
+
+/// Anonymise an account whose provider account is gone, but only if, read
+/// again under the row lock, it is still marked missing and its deletion
+/// notice was sent at or before `notified_by`. A login since the daily
+/// lookups clears those marks, and then nothing happens. Returns whether the
+/// account was anonymised.
+pub async fn anonymise_after_grace(
+    state: &AppState,
+    user_id: i64,
+    notified_by: DateTime<Utc>,
+) -> anyhow::Result<bool> {
+    anonymise_checked(state, user_id, Some(notified_by)).await
+}
+
+type Marks = (
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+);
+
+async fn anonymise_checked(
+    state: &AppState,
+    user_id: i64,
+    notified_by: Option<DateTime<Utc>>,
+) -> anyhow::Result<bool> {
     let now = state.clock.now();
     let mut tx = state.db.begin().await?;
-    let row: Option<(Option<chrono::DateTime<chrono::Utc>>,)> =
-        sqlx::query_as("SELECT deleted_at FROM users WHERE id = $1 FOR UPDATE")
-            .bind(user_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    match row {
-        None => anyhow::bail!("no user {user_id}"),
-        Some((Some(_),)) => return Ok(()),
-        Some((None,)) => {}
+    let row: Option<Marks> = sqlx::query_as(
+        "SELECT deleted_at, missing_since, deletion_notice_sent_at FROM users
+         WHERE id = $1 FOR UPDATE",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((deleted_at, missing_since, notice)) = row else {
+        anyhow::bail!("no user {user_id}");
+    };
+    if deleted_at.is_some() {
+        return Ok(false);
+    }
+    if let Some(cutoff) = notified_by {
+        let due = missing_since.is_some() && notice.is_some_and(|sent| sent <= cutoff);
+        if !due {
+            return Ok(false);
+        }
     }
     sqlx::query(
         "UPDATE users SET provider_user_id = NULL, email = NULL, display_name = NULL,
@@ -50,5 +88,5 @@ pub async fn anonymise(state: &AppState, user_id: i64) -> anyhow::Result<()> {
     state.caches.forget_user_sessions(user_id).await;
     state.caches.forget_history_head(user_id).await;
     state.now_playing.clear(user_id).await;
-    Ok(())
+    Ok(true)
 }
