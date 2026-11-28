@@ -44,7 +44,8 @@ pub async fn resolve(
     Ok(app)
 }
 
-fn random_hex() -> String {
+/// 32 lowercase hex characters from the thread CSPRNG (tokens, keys, secrets).
+pub fn random_hex() -> String {
     format!("{:032x}", rand::random::<u128>())
 }
 

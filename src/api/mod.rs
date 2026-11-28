@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod response;
 pub mod signature;
 
@@ -64,11 +65,12 @@ async fn run(state: &AppState, params: Params, fmt: Format) -> MethodResult {
     .await
 }
 
-#[allow(clippy::match_single_binding)] // arms are added by later tasks
 async fn dispatch(call: Call<'_>) -> MethodResult {
     let method = call.params.get("method").unwrap_or("").to_ascii_lowercase();
     match method.as_str() {
-        // Method handlers are added by later tasks.
+        "auth.gettoken" => auth::get_token(&call).await,
+        "auth.getsession" => auth::get_session(&call).await,
+        "auth.getmobilesession" => auth::get_mobile_session(&call).await,
         _ => Err(ApiError::new(3)),
     }
 }
