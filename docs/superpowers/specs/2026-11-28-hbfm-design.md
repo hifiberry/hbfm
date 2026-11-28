@@ -10,7 +10,8 @@ hosts for its customers instead: it speaks the Last.fm web service API, so
 audiocontrol — and any other Last.fm client whose server address can be
 changed — scrobbles to it unchanged apart from that address. The listening
 history stays with HiFiBerry, is used for nothing but showing it back to the
-user, and can be exported or deleted by them.
+user, and can be exported by them; deleting an account removes everything
+that identifies them.
 
 Success for the first version: a HiFiBerry customer logs in with their
 hifiberry.com account, points their device at hbfm, imports their Last.fm
@@ -34,7 +35,8 @@ ones.
 3. **A website showing the user's listening history**: newest first, paged,
    searchable by artist/track/album, with loved tracks marked.
 4. **Export and deletion**: the user can download their full history and
-   delete their account and all its data.
+   delete their account. Deletion anonymises: the plays stay, everything
+   that ties them to a person goes (see *Account deletion*).
 
 ## Non-goals (first version)
 
@@ -226,16 +228,36 @@ its other metadata sources for artist details.
 - Search across artist/track/album for the user's own plays.
 - Account page: username, connected devices (API sessions, revocable),
   import status, export (download full history as JSON and CSV), delete
-  account (removes the user and every row that refers to them, immediately).
+  account (anonymises immediately, see below).
 - Privacy policy page.
 - Histories are private: a user sees only their own. Public profiles are out
   of scope.
 
+### Account deletion
+
+Deleting an account keeps the listening data and anonymises the user
+(owner's decision). In one transaction, immediately:
+
+- The user row keeps its internal id, so scrobbles and loves stay attached,
+  but loses everything identifying: the login provider's user id, email and
+  display name are cleared, and the username becomes `deleted-<random>`.
+  The row is marked deleted and can never log in again.
+- Every API session, website session and pending auth token of the user is
+  deleted; the import job's Last.fm username is cleared.
+- Logging in again with the same hifiberry.com account creates a new, empty
+  hbfm account. There is no way back to the old history.
+
+The privacy policy has to say that deletion keeps the anonymised plays. A
+long listening history with exact timestamps can, in principle, still point
+to a person on its own; that is the accepted cost of keeping it, and the
+policy should not claim more than this.
+
 ### Following the hifiberry.com account
 
 - A daily job looks up every hbfm user through the login provider's user
-  lookup, which the login provider already exposes. A user whose hifiberry.com account no longer exists has their
-  API sessions revoked and their hbfm data deleted after a 30-day grace
+  lookup, which the login provider already exposes. A user whose
+  hifiberry.com account no longer exists has their API sessions revoked at
+  once and is anonymised as in *Account deletion* after a 30-day grace
   period, announced by email.
 - A hifiberry.com password change cannot be seen from hbfm. API sessions
   keep working until revoked, as on Last.fm; the account page lists them so
@@ -269,7 +291,8 @@ results.
   and shared secret, Last.fm import API key, public base URL).
 - Schema migrations shipped with the binary and applied at start.
 - Backups of PostgreSQL kept for 30 days; the privacy policy states that a
-  deleted account disappears from backups within that period. Structured
+  deleted account's identifying data disappears from backups within that
+  period. Structured
   logs without listening data; a health endpoint.
 - Users are keyed on the login provider's user id, as the support desk's
   are. Whatever serves hifiberry.com logins has to keep those ids stable.
@@ -285,6 +308,7 @@ results.
 - Any hifiberry.com account may use it.
 - hbfm launches against the current hifiberry.com login provider, with its
   own shared secret.
+- Deleting an account anonymises the user and keeps the listening data.
 
 ## Calls made in this design (not discussed; open to correction)
 
@@ -296,15 +320,15 @@ results.
   have their signatures verified; unknown keys are recorded on first use.
 - `auth.getMobileSession` is supported.
 - Now playing is in memory only.
-- Export as JSON and CSV; account deletion is immediate.
+- Export as JSON and CSV; anonymisation on deletion is immediate.
 - Single instance; cache per process.
 - `auth.getMobileSession` accepts login name, email or hbfm username, and
   creates the account on first use.
 - Import deduplication adds a ±5-minute, normalised-name match against
   direct scrobbles; renamed plays may still double up.
 - Last.fm profile ownership is not verified for import.
-- Deleted hifiberry.com accounts are followed by a daily check, with a
-  30-day grace period; backups are kept 30 days.
+- Deleted hifiberry.com accounts are followed by a daily check and
+  anonymised after a 30-day grace period; backups are kept 30 days.
 - hbfm gets its own shared secret for the login endpoint rather than
   reusing the support desk's (needs a small change on the provider side so
   it accepts more than one secret).
