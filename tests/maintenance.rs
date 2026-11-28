@@ -407,3 +407,31 @@ async fn a_few_gone_among_many_are_handled(pool: PgPool) {
     assert_eq!(missing_count(&app).await, 2);
     assert_eq!(app.mailer.sent().len(), 2);
 }
+
+#[sqlx::test]
+async fn known_missing_users_do_not_trigger_refusal(pool: PgPool) {
+    let app = app(pool);
+    for i in 1..=100 {
+        user(&app, i, &format!("u{i}")).await;
+    }
+    let mut state = app.state.clone();
+    state.mailer = None;
+    for i in 1..=10 {
+        app.login.set_existence(i, Existence::Gone);
+    }
+    daily(&state).await.unwrap();
+    // 10 new at once on 100 users is refused.
+    assert_eq!(missing_count(&app).await, 0);
+    // Make them known missing by hand, as an earlier accepted run would have.
+    sqlx::query("UPDATE users SET missing_since = $1 WHERE provider_user_id <= 10")
+        .bind(app.clock.now())
+        .execute(&app.db)
+        .await
+        .unwrap();
+    app.clock.advance(Duration::days(1));
+    app.login.set_existence(11, Existence::Gone);
+    let s = daily(&state).await.unwrap();
+    assert!(!s.refused);
+    assert_eq!((s.gone, s.new_gone), (11, 1));
+    assert_eq!(missing_count(&app).await, 11);
+}

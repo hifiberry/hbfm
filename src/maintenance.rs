@@ -16,6 +16,8 @@ const NOTICE_SUBJECT: &str = "Your hbfm listening history will be anonymised";
 pub struct Summary {
     pub checked: usize,
     pub gone: usize,
+    /// Gone accounts not already known to be missing.
+    pub new_gone: usize,
     pub anonymised: usize,
     pub errors: usize,
     /// Gone accounts that have not been told (no mailer, no email, or the
@@ -37,17 +39,20 @@ struct Row {
 /// Run once at start, then every 24 hours until `shutdown` is cancelled.
 pub async fn run_daily(state: AppState, shutdown: CancellationToken) {
     loop {
-        match daily(&state).await {
-            Ok(s) => tracing::info!(
-                checked = s.checked,
-                gone = s.gone,
-                anonymised = s.anonymised,
-                errors = s.errors,
-                unnotified = s.unnotified,
-                refused = s.refused,
-                "daily maintenance finished"
-            ),
-            Err(e) => tracing::error!("daily maintenance failed: {e:#}"),
+        let mut s = Summary::default();
+        let result = daily_with(&state, &mut s).await;
+        tracing::info!(
+            checked = s.checked,
+            gone = s.gone,
+            new_gone = s.new_gone,
+            anonymised = s.anonymised,
+            errors = s.errors,
+            unnotified = s.unnotified,
+            refused = s.refused,
+            "daily maintenance counts"
+        );
+        if let Err(e) = result {
+            tracing::error!("daily maintenance failed: {e:#}");
         }
         tokio::select! {
             _ = shutdown.cancelled() => return,
@@ -58,9 +63,15 @@ pub async fn run_daily(state: AppState, shutdown: CancellationToken) {
 
 pub async fn daily(state: &AppState) -> anyhow::Result<Summary> {
     let mut summary = Summary::default();
+    daily_with(state, &mut summary).await?;
+    Ok(summary)
+}
+
+/// Like `daily`, but the counts survive an error.
+pub async fn daily_with(state: &AppState, summary: &mut Summary) -> anyhow::Result<()> {
     let mut failure = None;
     if state.config.login_user_url.is_some() {
-        if let Err(e) = follow_accounts(state, &mut summary).await {
+        if let Err(e) = follow_accounts(state, summary).await {
             tracing::error!("following accounts failed: {e:#}");
             failure = Some(e);
         }
@@ -84,7 +95,7 @@ pub async fn daily(state: &AppState) -> anyhow::Result<Summary> {
     }
     match failure {
         Some(e) => Err(e),
-        None => Ok(summary),
+        None => Ok(()),
     }
 }
 
@@ -125,16 +136,19 @@ async fn follow_accounts(state: &AppState, summary: &mut Summary) -> anyhow::Res
                 Ok(false) => {
                     summary.checked += 1;
                     summary.gone += 1;
+                    if row.missing_since.is_none() {
+                        summary.new_gone += 1;
+                    }
                     pending.push((row, false));
                 }
             }
         }
     }
-    let refused = summary.gone > 5 && summary.gone > summary.checked / 50;
+    let refused = summary.new_gone > 5 && summary.new_gone > summary.checked / 50;
     if refused {
         summary.refused = true;
         tracing::error!(
-            gone = summary.gone,
+            new_gone = summary.new_gone,
             checked = summary.checked,
             "too many accounts look gone; acting on none of them"
         );
