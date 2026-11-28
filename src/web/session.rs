@@ -153,11 +153,31 @@ pub fn check_origin(config: &Config, headers: &HeaderMap) -> Result<(), StatusCo
     }
 }
 
-/// `next` is only followed when it is a local path.
+/// `next` is only followed when it is a local path: it starts with `/` but
+/// not `//`, and holds only visible ASCII and no backslash (browsers strip
+/// tabs and newlines and treat `\` as `/`).
 pub fn safe_next(next: &str) -> &str {
-    if next.starts_with('/') && !next.starts_with("//") && !next.starts_with("/\\") {
+    let visible = next
+        .bytes()
+        .all(|b| (0x21..=0x7e).contains(&b) && b != b'\\');
+    if visible && next.starts_with('/') && !next.starts_with("//") {
         next
     } else {
         "/"
+    }
+}
+
+/// Extractor that refuses a POST with a foreign `Origin` header. Put it
+/// before `CurrentUser` so the check happens before anything else.
+pub struct SameOrigin;
+
+impl FromRequestParts<AppState> for SameOrigin {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        check_origin(&state.config, &parts.headers).map(|()| SameOrigin)
     }
 }

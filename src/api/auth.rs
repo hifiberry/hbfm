@@ -10,7 +10,7 @@ use crate::state::{AppState, Clock};
 use crate::users::{self, User};
 
 /// How long an auth token stays valid.
-const TOKEN_LIFETIME_MINUTES: i64 = 60;
+pub const TOKEN_LIFETIME_MINUTES: i64 = 60;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ApproveError {
@@ -180,24 +180,9 @@ pub async fn get_mobile_session(call: &Call<'_>) -> MethodResult {
         tracing::warn!("login provider failed: {e}");
         ApiError::new(8)
     };
-    let mut found = state
-        .login
-        .authenticate(name, password)
+    let found = users::authenticate(&state.db, &*state.login, name, password)
         .await
         .map_err(provider_error)?;
-    if found.is_none() {
-        // The name may be an hbfm username; the provider knows the email.
-        let email = users::by_username(&state.db, name)
-            .await
-            .and_then(|u| u.email);
-        if let Some(email) = email.as_deref() {
-            found = state
-                .login
-                .authenticate(email, password)
-                .await
-                .map_err(provider_error)?;
-        }
-    }
     let Some(provider_user) = found else {
         return Err(ApiError::new(4));
     };

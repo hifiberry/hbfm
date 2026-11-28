@@ -120,3 +120,22 @@ pub async fn by_id(db: &PgPool, id: i64) -> Option<User> {
     .ok()
     .flatten()
 }
+
+/// Check a login against the provider. When the typed name is not accepted
+/// but is an hbfm username, retry with the stored email (the provider knows
+/// emails). `Ok(None)` means wrong credentials.
+pub async fn authenticate(
+    db: &PgPool,
+    provider: &dyn crate::login::LoginProvider,
+    name: &str,
+    password: &str,
+) -> Result<Option<ProviderUser>, crate::login::LoginError> {
+    let found = provider.authenticate(name, password).await?;
+    if found.is_some() {
+        return Ok(found);
+    }
+    match by_username(db, name).await.and_then(|u| u.email) {
+        Some(email) => provider.authenticate(&email, password).await,
+        None => Ok(None),
+    }
+}

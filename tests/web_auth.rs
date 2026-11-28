@@ -34,6 +34,22 @@ fn cookie_pair(r: &TestResponse) -> String {
     c.to_str().unwrap().split(';').next().unwrap().to_string()
 }
 
+/// A fresh auth token for `api_key` (the application is created if needed).
+async fn make_token(app: &TestApp, api_key: &str) -> String {
+    let a = hbfm::apps::resolve(&app.db, &hbfm::cache::Caches::default(), api_key)
+        .await
+        .unwrap();
+    let token = hbfm::apps::random_hex();
+    sqlx::query("INSERT INTO auth_tokens (token, application_id, created_at) VALUES ($1, $2, $3)")
+        .bind(&token)
+        .bind(a.id)
+        .bind(hbfm::Clock::now(&*app.clock))
+        .execute(&app.db)
+        .await
+        .unwrap();
+    token
+}
+
 async fn login(app: &TestApp, next: &str) -> TestResponse {
     app.post_form_with(
         "/login",
@@ -124,6 +140,9 @@ async fn open_redirect_refused(pool: PgPool) {
         "/\\evil.example",
         "",
         "x",
+        "/\t/evil.example",
+        "/\n/x",
+        "/\\\\evil.example",
     ] {
         let r = login(&app, bad).await;
         assert_eq!(r.status, StatusCode::SEE_OTHER, "{bad}");
@@ -135,27 +154,31 @@ async fn open_redirect_refused(pool: PgPool) {
 async fn approval_survives_login_redirect(pool: PgPool) {
     let app = TestApp::new(pool);
     app.login.add("alice", "pw", alice());
-    let r = app.get("/api/auth/?api_key=k&token=t").await;
+    let t = make_token(&app, "k").await;
+    let url = format!("/api/auth/?api_key=k&token={t}");
+    let r = app.get(&url).await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
     let to = location(&r);
-    assert_eq!(to, "/login?next=%2Fapi%2Fauth%2F%3Fapi_key%3Dk%26token%3Dt");
+    assert_eq!(
+        to,
+        format!("/login?next=%2Fapi%2Fauth%2F%3Fapi_key%3Dk%26token%3D{t}")
+    );
 
     // The login page carries `next` along.
     let page = app.get(&to).await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(
-        page.body
-            .contains(r#"name="next" value="/api/auth/?api_key=k&#38;token=t""#),
+        page.body.contains(&format!(
+            r#"name="next" value="/api/auth/?api_key=k&#38;token={t}""#
+        )),
         "{}",
         page.body
     );
 
-    let r = login(&app, "/api/auth/?api_key=k&token=t").await;
-    assert_eq!(location(&r), "/api/auth/?api_key=k&token=t");
+    let r = login(&app, &url).await;
+    assert_eq!(location(&r), url);
     let cookie = cookie_pair(&r);
-    let page = app
-        .get_with("/api/auth/?api_key=k&token=t", &[("cookie", &cookie)])
-        .await;
+    let page = app.get_with(&url, &[("cookie", &cookie)]).await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(page.body.contains("alice"), "{}", page.body);
     assert!(
@@ -163,7 +186,7 @@ async fn approval_survives_login_redirect(pool: PgPool) {
         "{}",
         page.body
     );
-    assert!(page.body.contains(r#"name="token" value="t""#));
+    assert!(page.body.contains(&format!(r#"name="token" value="{t}""#)));
 }
 
 #[sqlx::test(migrator = "hbfm::MIGRATOR")]
@@ -174,8 +197,12 @@ async fn approval_page_shows_app_name_escaped(pool: PgPool) {
         .execute(&app.db)
         .await
         .unwrap();
+    let t = make_token(&app, "named").await;
     let r = app
-        .get_with("/api/auth?api_key=named&token=t", &[("cookie", &cookie)])
+        .get_with(
+            &format!("/api/auth?api_key=named&token={t}"),
+            &[("cookie", &cookie)],
+        )
         .await;
     assert_eq!(r.status, StatusCode::OK);
     assert!(!r.body.contains("<b>Player</b>"), "{}", r.body);
@@ -358,12 +385,13 @@ async fn logout_deletes_session(pool: PgPool) {
 async fn web_session_expires_after_30_days(pool: PgPool) {
     let app = TestApp::new(pool);
     let cookie = logged_in(&app).await;
-    let url = "/api/auth?api_key=k&token=t";
     app.clock.advance(Duration::days(30) - Duration::minutes(1));
-    let r = app.get_with(url, &[("cookie", &cookie)]).await;
+    let t = make_token(&app, "k").await;
+    let url = format!("/api/auth?api_key=k&token={t}");
+    let r = app.get_with(&url, &[("cookie", &cookie)]).await;
     assert_eq!(r.status, StatusCode::OK);
     app.clock.advance(Duration::minutes(2));
-    let r = app.get_with(url, &[("cookie", &cookie)]).await;
+    let r = app.get_with(&url, &[("cookie", &cookie)]).await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
     assert!(location(&r).starts_with("/login?next="));
 }
@@ -436,4 +464,92 @@ async fn approving_does_not_leak_to_other_users(pool: PgPool) {
     assert!(approve_token(&app.db, &*app.clock, &token, bob.id)
         .await
         .is_err());
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn login_with_hbfm_username_uses_stored_email(pool: PgPool) {
+    let app = TestApp::new(pool);
+    // The provider knows alice by email only; her hbfm username is "alice".
+    app.login.add("alice@example.com", "pw", alice());
+    hbfm::users::find_or_create(&app.db, &alice(), "alice")
+        .await
+        .unwrap();
+    let r = login(&app, "/").await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert!(r.headers.get(header::SET_COOKIE).is_some());
+    // A wrong password still fails.
+    let r = app
+        .post_form_with(
+            "/login",
+            &[ORIGIN],
+            &[("login", "alice"), ("password", "bad"), ("next", "/")],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn approval_page_names_the_tokens_own_app(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let (key_a, _) = hbfm::apps::register(&app.db, "Player A").await.unwrap();
+    let (key_b, _) = hbfm::apps::register(&app.db, "Evil B").await.unwrap();
+    let cookie = logged_in(&app).await;
+    let t = make_token(&app, &key_a).await;
+    let r = app
+        .get_with(
+            &format!("/api/auth?api_key={key_b}&token={t}"),
+            &[("cookie", &cookie)],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(
+        r.body
+            .contains("This link has expired. Start the connection again from your player."),
+        "{}",
+        r.body
+    );
+    assert!(!r.body.contains("Evil B"), "{}", r.body);
+    // The matching key works and names app A.
+    let r = app
+        .get_with(
+            &format!("/api/auth?api_key={key_a}&token={t}"),
+            &[("cookie", &cookie)],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("Allow Player A to scrobble"), "{}", r.body);
+    // Unknown and expired tokens are refused too.
+    let r = app
+        .get_with(
+            &format!("/api/auth?api_key={key_a}&token=nope"),
+            &[("cookie", &cookie)],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    app.clock.advance(Duration::minutes(61));
+    let r = app
+        .get_with(
+            &format!("/api/auth?api_key={key_a}&token={t}"),
+            &[("cookie", &cookie)],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn logged_out_foreign_origin_approve_is_403(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let r = app
+        .post_form_with(
+            "/api/auth/approve",
+            &[("origin", "http://evil.example")],
+            &[("token", "t")],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    // Logged out with an acceptable origin still goes to the login page.
+    let r = app
+        .post_form_with("/api/auth/approve", &[ORIGIN], &[("token", "t")])
+        .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
 }

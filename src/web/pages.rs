@@ -11,7 +11,6 @@ use serde::Deserialize;
 
 use super::session::{self, CurrentUser};
 use crate::api::auth::{approve_token, ApproveError};
-use crate::apps;
 use crate::login::LoginError;
 use crate::state::AppState;
 use crate::users;
@@ -100,16 +99,7 @@ pub async fn login(
         )
     };
 
-    let mut found = state.login.authenticate(&form.login, &form.password).await;
-    if matches!(found, Ok(None)) {
-        // The name may be an hbfm username; the provider knows the email.
-        let email = users::by_username(&state.db, &form.login)
-            .await
-            .and_then(|u| u.email);
-        if let Some(email) = email {
-            found = state.login.authenticate(&email, &form.password).await;
-        }
-    }
+    let found = users::authenticate(&state.db, &*state.login, &form.login, &form.password).await;
     let provider_user = match found {
         Ok(Some(u)) => u,
         Ok(None) => return page(StatusCode::UNAUTHORIZED, "Wrong username or password."),
@@ -176,6 +166,15 @@ pub struct ApproveQuery {
     token: String,
 }
 
+type TokenApp = (String, Option<String>, bool, chrono::DateTime<chrono::Utc>);
+
+fn expired() -> Response {
+    error_page(
+        StatusCode::BAD_REQUEST,
+        "This link has expired. Start the connection again from your player.",
+    )
+}
+
 pub async fn approve_form(
     State(state): State<AppState>,
     CurrentUser(user): CurrentUser,
@@ -187,17 +186,35 @@ pub async fn approve_form(
             "This link is incomplete. Start the connection again from your player.",
         );
     }
-    let app = match apps::resolve(&state.db, &state.caches, &q.api_key).await {
-        Ok(app) => app,
-        Err(_) => {
+    // The page names the application that owns the token, which is the one
+    // that will receive the session.
+    let row: Result<Option<TokenApp>, _> = sqlx::query_as(
+        "SELECT a.api_key, a.name, a.blocked, t.created_at
+             FROM auth_tokens t JOIN applications a ON a.id = t.application_id
+             WHERE t.token = $1",
+    )
+    .bind(&q.token)
+    .fetch_optional(&state.db)
+    .await;
+    let (api_key, name, blocked, created_at) = match row {
+        Ok(Some(r)) => r,
+        Ok(None) => return expired(),
+        Err(e) => {
+            tracing::warn!("database error on approval page: {e}");
             return error_page(
-                StatusCode::BAD_REQUEST,
-                "This application cannot connect. Start the connection again from your player.",
-            )
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Something went wrong on our side, try again later.",
+            );
         }
     };
-    let name = app
-        .name
+    let age = state.clock.now() - created_at;
+    if blocked
+        || api_key != q.api_key
+        || age > chrono::Duration::minutes(crate::api::auth::TOKEN_LIFETIME_MINUTES)
+    {
+        return expired();
+    }
+    let name = name
         .as_deref()
         .filter(|n| !n.trim().is_empty())
         .unwrap_or("an application");
@@ -219,13 +236,10 @@ pub struct ApproveForm {
 
 pub async fn approve(
     State(state): State<AppState>,
+    _origin: session::SameOrigin,
     CurrentUser(user): CurrentUser,
-    headers: HeaderMap,
     Form(form): Form<ApproveForm>,
 ) -> Response {
-    if let Err(status) = session::check_origin(&state.config, &headers) {
-        return status.into_response();
-    }
     match approve_token(&state.db, &*state.clock, &form.token, user.id).await {
         Ok(()) => render(StatusCode::OK, ApprovedPage),
         Err(ApproveError::Unknown | ApproveError::Expired) => error_page(
