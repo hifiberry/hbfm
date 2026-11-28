@@ -2,8 +2,8 @@
 //! hbfm's JSON deserialises the way audiocontrol reads it.
 //!
 //! Source: hifiberry/acr, crates/audiocontrol-metadata/src/lastfm.rs
-//! (lines 96-217). Copied with their serde attributes unchanged; the only
-//! edit is `pub` on the two response wrappers and their field so tests can
+//! (lines 63-217). Copied with their serde attributes unchanged; the only
+//! edit is `pub` on the response structs and their fields so tests can
 //! reach them.
 #![allow(dead_code)]
 
@@ -135,4 +135,31 @@ pub struct LastfmTrackInfoDetails {
 #[derive(Deserialize, Debug)]
 pub struct LastfmTrackInfoResponse {
     pub track: LastfmTrackInfoDetails,
+}
+
+// Auth token response
+#[derive(Debug, Deserialize)]
+pub struct TokenResponse {
+    pub token: String,
+}
+
+// Added to parse Last.fm's own error responses
+#[derive(Debug, Deserialize)]
+pub struct LastfmErrorResponse {
+    pub error: i32,
+    pub message: String,
+}
+
+// Session response
+#[derive(Debug, Deserialize)]
+pub struct SessionResponse {
+    pub session: Session,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Session {
+    pub name: String,
+    pub key: String,
+    #[allow(dead_code)] // Field from Last.fm API, not currently used
+    pub subscriber: i32, // Last.fm returns 0 or 1
 }
