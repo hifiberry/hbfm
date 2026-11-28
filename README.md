@@ -1,7 +1,8 @@
 # hbfm
 
-A self-hostable replacement for Last.fm: a scrobbling service that records
-what was played, and when, from HiFiBerry devices and other players.
+A Last.fm-compatible scrobbling service, hosted by HiFiBerry for its
+customers: it records what was played, and when, from HiFiBerry devices and
+other players. The code can be run locally for development.
 
 hbfm speaks the Last.fm 2.0 API, so existing players and scrobblers can point
 at it unchanged. It supports `auth.getToken`, `auth.getSession`,
@@ -11,7 +12,9 @@ XML. It also serves a small website where you sign in, approve player
 connections and browse your listening history.
 
 Accounts are not created here: sign-in goes through an external login
-provider, and a user's account is created on first login.
+provider (the hifiberry.com account), and a user's account is created on
+first login. The design is in
+[docs/design/2026-11-28-hbfm-design.md](docs/design/2026-11-28-hbfm-design.md).
 
 ## Running locally
 

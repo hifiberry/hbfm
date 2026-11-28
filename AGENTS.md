@@ -96,7 +96,7 @@ edit applied before it goes on.
 ## This project
 
 `hbfm` is a hosted Last.fm-compatible scrobbling server in Rust (axum, sqlx/PostgreSQL); see
-[README.md](README.md) and the design in `docs/superpowers/specs/2026-11-28-hbfm-design.md`.
+[README.md](README.md) and the design in `docs/design/2026-11-28-hbfm-design.md`.
 
 - Test database: `cp .env.example .env && docker compose -f compose.dev.yml up -d` (PostgreSQL on
   localhost:55433; `.env` is git-ignored and `DATABASE_URL` in it is what `sqlx::test` reads).
