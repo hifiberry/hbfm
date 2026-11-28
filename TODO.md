@@ -8,10 +8,7 @@ the service goes live:
 - **Login provider:** give hbfm its own shared secret on the hifiberry.com
   login endpoint, and confirm the user-lookup contract (200 = exists,
   404 = gone) before setting `HBFM_LOGIN_USER_URL`.
-- **Privacy page:** legal review, then remove the Draft banner. Fix one
-  wording first: the Last.fm username is kept with the import until another
-  import starts or the account is deleted, not only "while the import is set
-  up".
+- **Privacy page:** legal review, then remove the Draft banner.
 - **Mail:** send one real notice through the chosen SMTP service (never
   tested against a real server).
 - **Host:** an EU server, a TLS reverse proxy that appends X-Forwarded-For
