@@ -172,3 +172,54 @@ fn source_is_object_safe() {
     let _: std::sync::Arc<dyn LastfmSource> =
         std::sync::Arc::new(HttpLastfm::new("k".into(), None));
 }
+
+#[tokio::test]
+async fn nul_characters_are_stripped() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(query_param("method", "user.getrecenttracks"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(recent_body(
+            json!([
+                {"artist":{"#text":"Ar\u{0}tist"},"name":" Song\u{0} ",
+                 "album":{"#text":"\u{0}Album"},"mbid":"m\u{0}b","date":{"uts":"1108315320"}},
+                {"artist":{"#text":"\u{0}"},"name":"Only NUL artist","date":{"uts":"1108315321"}},
+                {"artist":{"#text":"A"},"name":" \u{0} ","date":{"uts":"1108315322"}},
+                {"artist":{"#text":"A"},"name":"B","album":{"#text":"\u{0}"},"mbid":"\u{0}",
+                 "date":{"uts":"1108315323"}}
+            ]),
+            "1",
+        )))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(query_param("method", "user.getlovedtracks"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"lovedtracks":{
+            "track":[
+              {"name":"Lo\u{0}ved","artist":{"name":"\u{0} Band"},"date":{"uts":"1500000000"}},
+              {"name":"\u{0}","artist":{"name":"X"},"date":{"uts":"1500000001"}}],
+            "@attr":{"totalPages":"1","page":"1"}}})),
+        )
+        .mount(&server)
+        .await;
+    let c = client(&server).await;
+    let page = c.recent("u", 1, 1).await.unwrap();
+    assert_eq!(page.plays.len(), 2);
+    let p = &page.plays[0];
+    assert_eq!((p.artist.as_str(), p.track.as_str()), ("Artist", "Song"));
+    assert_eq!(p.album.as_deref(), Some("Album"));
+    assert_eq!(p.mbid.as_deref(), Some("mb"));
+    assert_eq!(
+        (
+            page.plays[1].album.as_deref(),
+            page.plays[1].mbid.as_deref()
+        ),
+        (None, None)
+    );
+    let loved = c.loved("u", 1).await.unwrap();
+    assert_eq!(loved.loved.len(), 1);
+    assert_eq!(
+        (loved.loved[0].0.as_str(), loved.loved[0].1.as_str()),
+        ("Band", "Loved")
+    );
+}

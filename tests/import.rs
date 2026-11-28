@@ -17,6 +17,7 @@ const TEMPORARY_MSG: &str = "Last.fm kept failing; try again later.";
 const PRIVATE_MSG: &str =
     "This Last.fm profile is private. Make it public on Last.fm, import, then make it private again.";
 const NOT_FOUND_MSG: &str = "There is no Last.fm user with that name.";
+const STORE_MSG: &str = "This import could not be stored; try again later.";
 
 async fn setup(pool: PgPool) -> (TestApp, i64) {
     let app = TestApp::new(pool);
@@ -693,4 +694,67 @@ async fn worker_runs_throttled_and_stops_on_cancel(pool: PgPool) {
         .expect("worker stops when cancelled")
         .unwrap();
     assert_eq!(count(&app, user, "import").await, 450);
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn another_users_api_scrobble_does_not_drop_import(pool: PgPool) {
+    let (app, user) = setup(pool).await;
+    let other = hbfm::users::find_or_create(
+        &app.db,
+        &ProviderUser {
+            id: 2,
+            email: "b@example.com".into(),
+            name: None,
+            slug: Some("bob".into()),
+        },
+        "bob",
+    )
+    .await
+    .unwrap();
+    let t = now(&app) - Duration::days(2);
+    store(
+        &app.db,
+        other.id,
+        None,
+        Source::Api,
+        &api_scrobble(t, "Daft Punk", "One More Time", Some("mb-1")),
+    )
+    .await
+    .unwrap();
+    app.lastfm.set_plays(vec![
+        play(t + Duration::minutes(2), "Other", "Name", Some("mb-1")),
+        play(t + Duration::minutes(1), "Daft Punk", "One More Time", None),
+    ]);
+    start(&app, user, "rj").await;
+    drain(&app.state).await;
+    assert_eq!(count(&app, user, "import").await, 2);
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn store_failure_backs_off_then_fails(pool: PgPool) {
+    let (app, user) = setup(pool).await;
+    // Representable in chrono, out of range for PostgreSQL: every attempt
+    // to store this page fails the same way.
+    let ancient = chrono::NaiveDate::from_ymd_opt(-10000, 1, 1)
+        .unwrap()
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc();
+    app.lastfm.set_plays(vec![play(ancient, "A", "B", None)]);
+    start(&app, user, "rj").await;
+    assert!(import::step(&app.state).await.unwrap()); // learns total_pages
+    for (attempt, wait) in [(1, 30), (2, 60), (3, 120), (4, 240), (5, 480)] {
+        assert!(import::step(&app.state).await.unwrap());
+        let j = job(&app, user).await;
+        assert_eq!((j.status.as_str(), j.attempts), ("running", attempt));
+        assert_eq!(j.retry_at, Some(now(&app) + Duration::seconds(wait)));
+        app.clock.advance(Duration::seconds(wait));
+    }
+    assert!(import::step(&app.state).await.unwrap());
+    let j = job(&app, user).await;
+    assert_eq!(j.status, "failed");
+    assert_eq!(j.error.as_deref(), Some(STORE_MSG));
+    assert!(!import::step(&app.state).await.unwrap());
+    let st = import::status(&app.db, user).await.unwrap().unwrap();
+    assert_eq!((st.pages_done, st.imported), (0, 0));
 }

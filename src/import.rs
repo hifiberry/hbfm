@@ -45,6 +45,7 @@ const MSG_TEMPORARY: &str = "Last.fm kept failing; try again later.";
 const MSG_PRIVATE: &str =
     "This Last.fm profile is private. Make it public on Last.fm, import, then make it private again.";
 const MSG_NOT_FOUND: &str = "There is no Last.fm user with that name.";
+const MSG_STORE: &str = "This import could not be stored; try again later.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportError {
@@ -228,11 +229,25 @@ pub async fn step(state: &AppState) -> anyhow::Result<bool> {
     let until_uts = job
         .until_uts
         .unwrap_or_else(|| state.clock.now().timestamp());
-    match fetch(lastfm, &job, until_uts).await {
-        Ok(fetched) => write_page(state, &job, fetched).await?,
-        Err(e) => record_failure(state, &job, e).await?,
+    let failure = match fetch(lastfm, &job, until_uts).await {
+        Ok(fetched) => match write_page(state, &job, fetched).await {
+            Ok(()) => None,
+            // A page that cannot be stored counts as a failed attempt, so a
+            // persistent error ends in `failed` instead of retrying forever.
+            Err(_) => Some(Failure::Store),
+        },
+        Err(e) => Some(Failure::Lastfm(e)),
+    };
+    if let Some(failure) = failure {
+        record_failure(state, &job, failure).await?;
     }
     Ok(true)
+}
+
+enum Failure {
+    Lastfm(LastfmError),
+    /// Writing the fetched page failed (the transaction was rolled back).
+    Store,
 }
 
 async fn write_page(state: &AppState, job: &Claimed, fetched: Fetched) -> anyhow::Result<()> {
@@ -338,50 +353,46 @@ async fn write_page(state: &AppState, job: &Claimed, fetched: Fetched) -> anyhow
     Ok(())
 }
 
-async fn record_failure(state: &AppState, job: &Claimed, e: LastfmError) -> anyhow::Result<()> {
+async fn record_failure(state: &AppState, job: &Claimed, failure: Failure) -> anyhow::Result<()> {
     let now = state.clock.now();
-    // (status, attempts, retry_at, error)
-    let (status, attempts, retry_at, error) = match &e {
-        LastfmError::Temporary(_) => {
-            let attempts = job.attempts + 1;
-            if attempts >= MAX_ATTEMPTS {
-                ("failed", attempts, None, Some(MSG_TEMPORARY.to_string()))
-            } else {
-                let wait = BACKOFF_BASE_SECS << (attempts - 1);
-                (
-                    "running",
-                    attempts,
-                    Some(now + Duration::seconds(wait)),
-                    None,
-                )
-            }
+    let retry = |final_message: &str| {
+        let attempts = job.attempts + 1;
+        if attempts >= MAX_ATTEMPTS {
+            ("failed", attempts, None, Some(final_message.to_string()))
+        } else {
+            let wait = BACKOFF_BASE_SECS << (attempts - 1);
+            (
+                "running",
+                attempts,
+                Some(now + Duration::seconds(wait)),
+                None,
+            )
         }
-        LastfmError::RateLimited => (
+    };
+    let failed = |message: String| ("failed", job.attempts, None, Some(message));
+    // (status, attempts, retry_at, error)
+    let (status, attempts, retry_at, error) = match &failure {
+        Failure::Store => retry(MSG_STORE),
+        Failure::Lastfm(LastfmError::Temporary(_)) => retry(MSG_TEMPORARY),
+        Failure::Lastfm(LastfmError::RateLimited) => (
             "running",
             job.attempts,
             Some(now + Duration::seconds(RATE_LIMIT_WAIT_SECS)),
             None,
         ),
-        LastfmError::Private => ("failed", job.attempts, None, Some(MSG_PRIVATE.to_string())),
-        LastfmError::NotFound => (
-            "failed",
-            job.attempts,
-            None,
-            Some(MSG_NOT_FOUND.to_string()),
-        ),
-        LastfmError::Other(code, _) => (
-            "failed",
-            job.attempts,
-            None,
-            Some(format!("Last.fm refused the import (error {code}).")),
-        ),
+        Failure::Lastfm(LastfmError::Private) => failed(MSG_PRIVATE.to_string()),
+        Failure::Lastfm(LastfmError::NotFound) => failed(MSG_NOT_FOUND.to_string()),
+        Failure::Lastfm(LastfmError::Other(code, _)) => {
+            failed(format!("Last.fm refused the import (error {code})."))
+        }
     };
-    let kind = match e {
-        LastfmError::NotFound => "not_found",
-        LastfmError::Private => "private",
-        LastfmError::RateLimited => "rate_limited",
-        LastfmError::Temporary(_) => "temporary",
-        LastfmError::Other(..) => "other",
+    let kind = match failure {
+        Failure::Store => "store",
+        Failure::Lastfm(LastfmError::NotFound) => "not_found",
+        Failure::Lastfm(LastfmError::Private) => "private",
+        Failure::Lastfm(LastfmError::RateLimited) => "rate_limited",
+        Failure::Lastfm(LastfmError::Temporary(_)) => "temporary",
+        Failure::Lastfm(LastfmError::Other(..)) => "other",
     };
     let mut tx = state.db.begin().await?;
     if !still_current(&mut tx, job).await? {

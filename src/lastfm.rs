@@ -223,8 +223,11 @@ fn header(container: &Value, page: i32) -> (i32, i32) {
     (get("page").unwrap_or(page), get("totalPages").unwrap_or(0))
 }
 
+/// A non-empty string field. PostgreSQL text cannot hold U+0000, so it is
+/// dropped first (as the API does), then the value is trimmed.
 fn text(v: Option<&Value>) -> Option<String> {
-    let s = v?.as_str()?.trim();
+    let s = v?.as_str()?.replace('\0', "");
+    let s = s.trim();
     (!s.is_empty()).then(|| s.to_string())
 }
 
