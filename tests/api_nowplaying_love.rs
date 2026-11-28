@@ -286,3 +286,21 @@ async fn love_xml_and_validation(pool: PgPool) {
         assert_eq!(v["error"], 6, "{m}: {v}");
     }
 }
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn now_playing_huge_duration_falls_back_to_default(pool: PgPool) {
+    let c = setup(pool).await;
+    for d in ["9000000000000", "86401"] {
+        let v = c
+            .json(
+                "track.updateNowPlaying",
+                &[("artist", "A"), ("track", "T"), ("duration", d)],
+            )
+            .await;
+        assert_eq!(v["nowplaying"]["ignoredMessage"]["code"], "0", "{v}");
+        c.app.clock.advance(Duration::minutes(9));
+        assert!(c.playing().await.is_some(), "{d}");
+        c.app.clock.advance(Duration::minutes(2));
+        assert!(c.playing().await.is_none(), "{d}");
+    }
+}

@@ -9,6 +9,9 @@ use crate::normalise::normalise;
 use crate::nowplaying::{NowPlayingEntry, DEFAULT_DURATION};
 use crate::scrobbles::{self, NewScrobble, Source, Verdict};
 
+/// Longest now-playing duration honoured (24 h); beyond it the default applies.
+const MAX_DURATION_SECS: i64 = 86_400;
+
 /// Most scrobbles accepted in one request.
 const MAX_BATCH: usize = 50;
 
@@ -211,7 +214,7 @@ pub async fn update_now_playing(call: &Call<'_>) -> MethodResult {
     let now = call.state.clock.now();
     let duration = non_empty("duration")
         .and_then(|d| d.parse::<i64>().ok())
-        .filter(|d| *d > 0)
+        .filter(|d| (1..=MAX_DURATION_SECS).contains(d))
         .and_then(Duration::try_seconds)
         .unwrap_or(DEFAULT_DURATION);
     let shown = NewScrobble {
@@ -234,7 +237,9 @@ pub async fn update_now_playing(call: &Call<'_>) -> MethodResult {
                 track: shown.track.clone(),
                 album: shown.album.clone(),
                 started: now,
-                expires: now + duration,
+                expires: now
+                    .checked_add_signed(duration)
+                    .unwrap_or(now + DEFAULT_DURATION),
             },
         )
         .await;
