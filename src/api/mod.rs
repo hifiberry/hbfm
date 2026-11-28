@@ -3,7 +3,75 @@ pub mod signature;
 
 use std::collections::BTreeMap;
 
-use response::{ApiError, Format};
+use axum::{body::Bytes, extract::State, http::Uri, response::Response};
+
+use crate::apps::{self, Application};
+use crate::state::AppState;
+use response::{render, ApiError, Format, Node};
+
+/// Methods that must carry a valid `api_sig`.
+const SIGNED_METHODS: &[&str] = &[
+    "auth.getsession",
+    "auth.getmobilesession",
+    "track.scrobble",
+    "track.updatenowplaying",
+    "track.love",
+    "track.unlove",
+];
+
+pub struct Call<'a> {
+    pub state: &'a AppState,
+    pub params: Params,
+    pub app: Application,
+    pub fmt: Format,
+}
+
+pub type MethodResult = Result<Node, ApiError>;
+
+/// The `/2.0/` endpoint, for GET and POST alike.
+pub async fn handler(State(state): State<AppState>, uri: Uri, body: Bytes) -> Response {
+    let body = (!body.is_empty()).then_some(&body[..]);
+    let params = Params::from_request(uri.query().unwrap_or(""), body);
+    let fmt = Format::from(&params);
+    match run(&state, params, fmt).await {
+        Ok(node) => render(&node, fmt),
+        Err(e) => e.render(fmt),
+    }
+}
+
+async fn run(state: &AppState, params: Params, fmt: Format) -> MethodResult {
+    let app = apps::resolve(
+        &state.db,
+        &state.caches,
+        params.get("api_key").unwrap_or(""),
+    )
+    .await?;
+    let method = params.get("method").unwrap_or("").to_ascii_lowercase();
+    if SIGNED_METHODS.contains(&method.as_str()) {
+        let given = params.get("api_sig").ok_or_else(|| ApiError::new(13))?;
+        if let Some(secret) = &app.secret {
+            if !given.eq_ignore_ascii_case(&signature::sign(&params, secret)) {
+                return Err(ApiError::new(13));
+            }
+        }
+    }
+    dispatch(Call {
+        state,
+        params,
+        app,
+        fmt,
+    })
+    .await
+}
+
+#[allow(clippy::match_single_binding)] // arms are added by later tasks
+async fn dispatch(call: Call<'_>) -> MethodResult {
+    let method = call.params.get("method").unwrap_or("").to_ascii_lowercase();
+    match method.as_str() {
+        // Method handlers are added by later tasks.
+        _ => Err(ApiError::new(3)),
+    }
+}
 
 /// Request parameters from the query string and a form-encoded body.
 #[derive(Debug, Clone, Default)]

@@ -4,8 +4,38 @@ use hbfm::{cache::Caches, login::NoLogin, nowplaying::NowPlaying, AppState, Conf
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // `serve` is the only command for now; `app` subcommands arrive later.
-    serve().await
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [] | ["serve"] => serve().await,
+        ["app", "add", name] => {
+            let db = connect().await?;
+            let (key, secret) = hbfm::apps::register(&db, name).await?;
+            println!("api_key={key}\nsecret={secret}");
+            Ok(())
+        }
+        ["app", "block", key] => {
+            let db = connect().await?;
+            if hbfm::apps::block(&db, key).await? {
+                println!("blocked");
+                Ok(())
+            } else {
+                anyhow::bail!("no application with that api_key")
+            }
+        }
+        _ => anyhow::bail!("usage: hbfm [serve | app add <name> | app block <api_key>]"),
+    }
+}
+
+async fn connect() -> anyhow::Result<sqlx::PgPool> {
+    let config = Config::from_env()?;
+    let db = sqlx::PgPool::connect(&config.database_url).await?;
+    hbfm::MIGRATOR.run(&db).await?;
+    Ok(db)
 }
 
 async fn serve() -> anyhow::Result<()> {
