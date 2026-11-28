@@ -8,7 +8,7 @@
 use axum::body::Body;
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
-use futures_util::TryStreamExt;
+use futures_util::{Stream, TryStreamExt};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::borrow::Cow;
@@ -94,66 +94,106 @@ async fn fail(tx: &Sender<Chunk>, e: &sqlx::Error) {
     let _ = tx.send(Err(io::Error::other("export failed"))).await;
 }
 
-pub fn csv_body(pool: PgPool, user_id: i64) -> Body {
-    body_from(move |tx| Box::pin(csv_task(pool, user_id, tx)))
-}
-
-async fn csv_task(pool: PgPool, user_id: i64, tx: Sender<Chunk>) {
-    let header = "played_at,artist,track,album,album_artist,track_number,duration_secs,mbid,source,loved\r\n";
-    if tx.send(Ok(Bytes::from(header))).await.is_err() {
-        return;
-    }
-    let mut rows = sqlx::query_as::<_, PlayRow>(PLAYS_SQL)
-        .bind(user_id)
-        .fetch(&pool);
+/// Encode rows into chunks of up to `CHUNK_ROWS` rows and send them. `encode`
+/// gets the row and whether it is the first one of this list. On a database
+/// error the error is logged, the body is ended with an error and `Err` is
+/// returned; `Err` is also returned when the receiver has gone away.
+async fn pump<R>(
+    mut rows: impl Stream<Item = Result<R, sqlx::Error>> + Unpin,
+    encode: impl Fn(&R, bool) -> String,
+    tx: &Sender<Chunk>,
+) -> Result<(), ()> {
     let mut buf = String::new();
-    let mut n = 0;
+    let (mut n, mut first) = (0, true);
     loop {
         match rows.try_next().await {
             Ok(Some(r)) => {
-                let opt = |v: &Option<String>| v.as_deref().map(|s| csv_field(s).into_owned());
-                let num = |v: Option<i32>| v.map(|n| n.to_string()).unwrap_or_default();
-                let fields = [
-                    rfc3339(r.0),
-                    csv_field(&r.1).into_owned(),
-                    csv_field(&r.2).into_owned(),
-                    opt(&r.3).unwrap_or_default(),
-                    opt(&r.4).unwrap_or_default(),
-                    num(r.5),
-                    num(r.6),
-                    opt(&r.7).unwrap_or_default(),
-                    csv_field(&r.8).into_owned(),
-                    r.9.to_string(),
-                ];
-                buf.push_str(&fields.join(","));
-                buf.push_str("\r\n");
+                buf.push_str(&encode(&r, first));
+                first = false;
                 n += 1;
                 if n >= CHUNK_ROWS {
                     n = 0;
-                    if tx
-                        .send(Ok(Bytes::from(std::mem::take(&mut buf))))
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
+                    let chunk = Bytes::from(std::mem::take(&mut buf));
+                    tx.send(Ok(chunk)).await.map_err(|_| ())?;
                 }
             }
             Ok(None) => break,
-            Err(e) => return fail(&tx, &e).await,
+            Err(e) => {
+                fail(tx, &e).await;
+                return Err(());
+            }
         }
     }
     if !buf.is_empty() {
-        let _ = tx.send(Ok(Bytes::from(buf))).await;
+        tx.send(Ok(Bytes::from(buf))).await.map_err(|_| ())?;
     }
+    Ok(())
+}
+
+async fn send_text(tx: &Sender<Chunk>, s: String) -> Result<(), ()> {
+    tx.send(Ok(Bytes::from(s))).await.map_err(|_| ())
+}
+
+pub fn csv_body(pool: PgPool, user_id: i64) -> Body {
+    body_from(move |tx| {
+        Box::pin(async move {
+            let _ = csv_task(pool, user_id, &tx).await;
+        })
+    })
+}
+
+async fn csv_task(pool: PgPool, user_id: i64, tx: &Sender<Chunk>) -> Result<(), ()> {
+    send_text(
+        tx,
+        "played_at,artist,track,album,album_artist,track_number,duration_secs,mbid,source,loved\r\n"
+            .into(),
+    )
+    .await?;
+    let rows = sqlx::query_as::<_, PlayRow>(PLAYS_SQL)
+        .bind(user_id)
+        .fetch(&pool);
+    pump(
+        rows,
+        |r, _| {
+            let opt = |v: &Option<String>| v.as_deref().map(|s| csv_field(s).into_owned());
+            let num = |v: Option<i32>| v.map(|n| n.to_string()).unwrap_or_default();
+            let fields = [
+                rfc3339(r.0),
+                csv_field(&r.1).into_owned(),
+                csv_field(&r.2).into_owned(),
+                opt(&r.3).unwrap_or_default(),
+                opt(&r.4).unwrap_or_default(),
+                num(r.5),
+                num(r.6),
+                opt(&r.7).unwrap_or_default(),
+                csv_field(&r.8).into_owned(),
+                r.9.to_string(),
+            ];
+            fields.join(",") + "\r\n"
+        },
+        tx,
+    )
+    .await
 }
 
 pub fn json_body(pool: PgPool, user_id: i64, username: String, exported_at: DateTime<Utc>) -> Body {
-    body_from(move |tx| Box::pin(json_task(pool, user_id, username, exported_at, tx)))
+    body_from(move |tx| {
+        Box::pin(async move {
+            let _ = json_task(pool, user_id, username, exported_at, &tx).await;
+        })
+    })
 }
 
 fn js(v: Value) -> String {
     v.to_string()
+}
+
+fn sep(first: bool) -> &'static str {
+    if first {
+        ""
+    } else {
+        ","
+    }
 }
 
 async fn json_task(
@@ -161,99 +201,83 @@ async fn json_task(
     user_id: i64,
     username: String,
     exported_at: DateTime<Utc>,
-    tx: Sender<Chunk>,
-) {
-    let head = format!(
-        "{{\"username\":{},\"exported_at\":{},\"scrobbles\":[",
-        js(json!(username)),
-        js(json!(rfc3339(exported_at)))
-    );
-    if tx.send(Ok(Bytes::from(head))).await.is_err() {
-        return;
-    }
-    {
-        let mut rows = sqlx::query_as::<_, PlayRow>(PLAYS_SQL)
-            .bind(user_id)
-            .fetch(&pool);
-        let mut buf = String::new();
-        let (mut n, mut first) = (0, true);
-        loop {
-            match rows.try_next().await {
-                Ok(Some(r)) => {
-                    if !first {
-                        buf.push(',');
-                    }
-                    first = false;
-                    buf.push_str(&js(json!({
-                        "played_at": rfc3339(r.0),
-                        "artist": r.1,
-                        "track": r.2,
-                        "album": r.3,
-                        "album_artist": r.4,
-                        "track_number": r.5,
-                        "duration_secs": r.6,
-                        "mbid": r.7,
-                        "source": r.8,
-                    })));
-                    n += 1;
-                    if n >= CHUNK_ROWS {
-                        n = 0;
-                        if tx
-                            .send(Ok(Bytes::from(std::mem::take(&mut buf))))
-                            .await
-                            .is_err()
-                        {
-                            return;
-                        }
-                    }
-                }
-                Ok(None) => break,
-                Err(e) => return fail(&tx, &e).await,
-            }
-        }
-        buf.push_str("],\"loves\":[");
-        if tx.send(Ok(Bytes::from(buf))).await.is_err() {
-            return;
-        }
-    }
-    let mut rows = sqlx::query_as::<_, (String, String, DateTime<Utc>)>(LOVES_SQL)
+    tx: &Sender<Chunk>,
+) -> Result<(), ()> {
+    send_text(
+        tx,
+        format!(
+            "{{\"username\":{},\"exported_at\":{},\"scrobbles\":[",
+            js(json!(username)),
+            js(json!(rfc3339(exported_at)))
+        ),
+    )
+    .await?;
+    let plays = sqlx::query_as::<_, PlayRow>(PLAYS_SQL)
         .bind(user_id)
         .fetch(&pool);
-    let mut buf = String::new();
-    let (mut n, mut first) = (0, true);
-    loop {
-        match rows.try_next().await {
-            Ok(Some((artist, track, at))) => {
-                if !first {
-                    buf.push(',');
-                }
-                first = false;
-                buf.push_str(&js(
-                    json!({"artist": artist, "track": track, "loved_at": rfc3339(at)}),
-                ));
-                n += 1;
-                if n >= CHUNK_ROWS {
-                    n = 0;
-                    if tx
-                        .send(Ok(Bytes::from(std::mem::take(&mut buf))))
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-            }
-            Ok(None) => break,
-            Err(e) => return fail(&tx, &e).await,
-        }
-    }
-    buf.push_str("]}");
-    let _ = tx.send(Ok(Bytes::from(buf))).await;
+    pump(
+        plays,
+        |r, first| {
+            let v = json!({
+                "played_at": rfc3339(r.0),
+                "artist": r.1,
+                "track": r.2,
+                "album": r.3,
+                "album_artist": r.4,
+                "track_number": r.5,
+                "duration_secs": r.6,
+                "mbid": r.7,
+                "source": r.8,
+            });
+            format!("{}{v}", sep(first))
+        },
+        tx,
+    )
+    .await?;
+    send_text(tx, "],\"loves\":[".into()).await?;
+    let loves = sqlx::query_as::<_, (String, String, DateTime<Utc>)>(LOVES_SQL)
+        .bind(user_id)
+        .fetch(&pool);
+    pump(
+        loves,
+        |(artist, track, at), first| {
+            let v = json!({"artist": artist, "track": track, "loved_at": rfc3339(*at)});
+            format!("{}{v}", sep(first))
+        },
+        tx,
+    )
+    .await?;
+    send_text(tx, "]}".into()).await
 }
 
 #[cfg(test)]
 mod tests {
-    use super::csv_field;
+    use super::*;
+    use futures_util::stream;
+    use http_body_util::BodyExt;
+
+    async fn collect_pumped(items: Vec<Result<u32, sqlx::Error>>) -> Result<Bytes, axum::Error> {
+        let body = body_from(move |tx| {
+            Box::pin(async move {
+                let _ = pump(stream::iter(items), |n, _| format!("{n}\n"), &tx).await;
+            })
+        });
+        body.collect().await.map(|c| c.to_bytes())
+    }
+
+    #[tokio::test]
+    async fn pump_sends_all_rows() {
+        let items = (0..1200).map(Ok).collect();
+        let out = collect_pumped(items).await.unwrap();
+        assert_eq!(out.iter().filter(|b| **b == b'\n').count(), 1200);
+    }
+
+    #[tokio::test]
+    async fn error_after_first_chunk_breaks_the_body() {
+        let mut items: Vec<_> = (0..CHUNK_ROWS as u32 + 10).map(Ok).collect();
+        items.push(Err(sqlx::Error::PoolClosed));
+        assert!(collect_pumped(items).await.is_err());
+    }
 
     #[test]
     fn csv_field_cases() {
