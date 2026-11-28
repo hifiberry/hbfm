@@ -2,6 +2,7 @@ pub mod api;
 pub mod apps;
 pub mod cache;
 pub mod config;
+pub mod export;
 pub mod import;
 pub mod lastfm;
 pub mod login;

@@ -21,6 +21,8 @@ pub fn routes() -> Router<AppState> {
             "/account/import",
             get(pages::import_page).post(pages::import_start),
         )
+        .route("/account/export.json", get(pages::export_json))
+        .route("/account/export.csv", get(pages::export_csv))
         .route("/account/username", post(pages::change_username))
         .route("/account/sessions/{id}/revoke", post(pages::revoke_session))
         .route("/login", get(pages::login_form).post(pages::login))

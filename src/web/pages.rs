@@ -695,3 +695,45 @@ pub async fn import_start(
         }
     }
 }
+
+fn download(
+    state: &AppState,
+    user: &users::User,
+    ext: &str,
+    mime: &'static str,
+    body: axum::body::Body,
+) -> Response {
+    let day = state.clock.now().format("%Y%m%d");
+    (
+        [
+            (header::CONTENT_TYPE, mime.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!(
+                    "attachment; filename=\"hbfm-{}-{day}.{ext}\"",
+                    user.username
+                ),
+            ),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+pub async fn export_json(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+) -> Response {
+    let body = crate::export::json_body(
+        state.db.clone(),
+        user.id,
+        user.username.clone(),
+        state.clock.now(),
+    );
+    download(&state, &user, "json", "application/json", body)
+}
+
+pub async fn export_csv(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> Response {
+    let body = crate::export::csv_body(state.db.clone(), user.id);
+    download(&state, &user, "csv", "text/csv; charset=utf-8", body)
+}
