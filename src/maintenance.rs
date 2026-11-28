@@ -18,6 +18,11 @@ pub struct Summary {
     pub gone: usize,
     pub anonymised: usize,
     pub errors: usize,
+    /// Gone accounts that have not been told (no mailer, no email, or the
+    /// send failed); they are never anonymised automatically.
+    pub unnotified: usize,
+    /// Too many accounts looked gone at once; none of them was acted on.
+    pub refused: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -38,6 +43,8 @@ pub async fn run_daily(state: AppState, shutdown: CancellationToken) {
                 gone = s.gone,
                 anonymised = s.anonymised,
                 errors = s.errors,
+                unnotified = s.unnotified,
+                refused = s.refused,
                 "daily maintenance finished"
             ),
             Err(e) => tracing::error!("daily maintenance failed: {e:#}"),
@@ -51,8 +58,12 @@ pub async fn run_daily(state: AppState, shutdown: CancellationToken) {
 
 pub async fn daily(state: &AppState) -> anyhow::Result<Summary> {
     let mut summary = Summary::default();
+    let mut failure = None;
     if state.config.login_user_url.is_some() {
-        follow_accounts(state, &mut summary).await?;
+        if let Err(e) = follow_accounts(state, &mut summary).await {
+            tracing::error!("following accounts failed: {e:#}");
+            failure = Some(e);
+        }
     }
     let now = state.clock.now();
     sqlx::query("DELETE FROM auth_tokens WHERE created_at < $1")
@@ -71,10 +82,17 @@ pub async fn daily(state: &AppState) -> anyhow::Result<Summary> {
     ] {
         sqlx::query(sql).execute(&state.db).await?;
     }
-    Ok(summary)
+    match failure {
+        Some(e) => Err(e),
+        None => Ok(summary),
+    }
 }
 
+/// Two passes: look everyone up first, then act. If far too many accounts
+/// look gone, the provider is probably wrong and nobody is acted on.
 async fn follow_accounts(state: &AppState, summary: &mut Summary) -> anyhow::Result<()> {
+    // (row, exists); only rows that need an action are kept.
+    let mut pending: Vec<(Row, bool)> = Vec::new();
     let mut last_id = 0i64;
     loop {
         let rows: Vec<Row> = sqlx::query_as(
@@ -87,84 +105,116 @@ async fn follow_accounts(state: &AppState, summary: &mut Summary) -> anyhow::Res
         .bind(BATCH)
         .fetch_all(&state.db)
         .await?;
-        let Some(last) = rows.last() else {
-            return Ok(());
-        };
+        let Some(last) = rows.last() else { break };
         last_id = last.id;
         for row in rows {
-            if let Err(e) = follow_one(state, &row, summary).await {
-                summary.errors += 1;
-                tracing::warn!(user = row.id, "following account failed: {e:#}");
+            match state.login.user_exists(row.provider_user_id).await {
+                Err(_) => {
+                    summary.errors += 1;
+                    tracing::warn!(
+                        user = row.id,
+                        "login provider could not say if the account exists"
+                    );
+                }
+                Ok(true) => {
+                    summary.checked += 1;
+                    if row.missing_since.is_some() || row.deletion_notice_sent_at.is_some() {
+                        pending.push((row, true));
+                    }
+                }
+                Ok(false) => {
+                    summary.checked += 1;
+                    summary.gone += 1;
+                    pending.push((row, false));
+                }
             }
         }
     }
+    let refused = summary.gone > 5 && summary.gone > summary.checked / 50;
+    if refused {
+        summary.refused = true;
+        tracing::error!(
+            gone = summary.gone,
+            checked = summary.checked,
+            "too many accounts look gone; acting on none of them"
+        );
+    }
+    let mut failure = None;
+    for (row, exists) in pending {
+        let result = if exists {
+            clear_missing(state, &row).await
+        } else if refused {
+            Ok(())
+        } else {
+            handle_gone(state, &row, summary).await
+        };
+        if let Err(e) = result {
+            summary.errors += 1;
+            tracing::warn!(user = row.id, "following account failed: {e:#}");
+            failure = Some(e);
+        }
+    }
+    if summary.unnotified > 0 {
+        tracing::warn!(
+            unnotified = summary.unnotified,
+            "gone accounts could not be notified and are not anonymised"
+        );
+    }
+    failure.map_or(Ok(()), Err)
 }
 
-async fn follow_one(state: &AppState, row: &Row, summary: &mut Summary) -> anyhow::Result<()> {
-    let exists = match state.login.user_exists(row.provider_user_id).await {
-        Ok(v) => v,
-        Err(_) => {
-            summary.errors += 1;
-            tracing::warn!(
-                user = row.id,
-                "login provider could not say if the account exists"
-            );
-            return Ok(());
-        }
-    };
-    summary.checked += 1;
+async fn clear_missing(state: &AppState, row: &Row) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE users SET missing_since = NULL, deletion_notice_sent_at = NULL WHERE id = $1",
+    )
+    .bind(row.id)
+    .execute(&state.db)
+    .await?;
+    Ok(())
+}
+
+async fn handle_gone(state: &AppState, row: &Row, summary: &mut Summary) -> anyhow::Result<()> {
     let now = state.clock.now();
-    if exists {
-        if row.missing_since.is_some() || row.deletion_notice_sent_at.is_some() {
-            sqlx::query(
-                "UPDATE users SET missing_since = NULL, deletion_notice_sent_at = NULL
-                 WHERE id = $1",
-            )
+    let mut notified = row.deletion_notice_sent_at.is_some();
+    if row.missing_since.is_none() {
+        let mut tx = state.db.begin().await?;
+        sqlx::query("UPDATE users SET missing_since = $2 WHERE id = $1")
             .bind(row.id)
-            .execute(&state.db)
+            .bind(now)
+            .execute(&mut *tx)
             .await?;
+        for sql in [
+            "DELETE FROM api_sessions WHERE user_id = $1",
+            "DELETE FROM web_sessions WHERE user_id = $1",
+            "DELETE FROM auth_tokens WHERE user_id = $1",
+        ] {
+            sqlx::query(sql).bind(row.id).execute(&mut *tx).await?;
         }
-        return Ok(());
+        tx.commit().await?;
+        state.caches.forget_user_sessions(row.id).await;
     }
-    summary.gone += 1;
-    match row.missing_since {
-        None => {
-            sqlx::query("UPDATE users SET missing_since = $2 WHERE id = $1")
-                .bind(row.id)
-                .bind(now)
-                .execute(&state.db)
-                .await?;
-            sqlx::query("DELETE FROM api_sessions WHERE user_id = $1")
-                .bind(row.id)
-                .execute(&state.db)
-                .await?;
-            sqlx::query("DELETE FROM web_sessions WHERE user_id = $1")
-                .bind(row.id)
-                .execute(&state.db)
-                .await?;
-            state.caches.forget_user_sessions(row.id).await;
-            send_notice(state, row, now).await;
-        }
-        Some(since) if since <= now - chrono::Duration::days(GRACE_DAYS) => {
+    match row.deletion_notice_sent_at {
+        Some(sent) if sent <= now - chrono::Duration::days(GRACE_DAYS) => {
             crate::anonymise::anonymise(state, row.id).await?;
             summary.anonymised += 1;
         }
-        Some(since) => {
-            if row.deletion_notice_sent_at.is_none() {
-                send_notice(state, row, since).await;
-            }
-        }
+        Some(_) => {}
+        None => notified = send_notice(state, row, now).await,
+    }
+    if !notified {
+        summary.unnotified += 1;
     }
     Ok(())
 }
 
 /// Try to send the notice; a failure is logged by user id only and leaves
-/// `deletion_notice_sent_at` unset so the next run tries again.
-async fn send_notice(state: &AppState, row: &Row, missing_since: DateTime<Utc>) {
+/// `deletion_notice_sent_at` unset so the next run tries again. The
+/// anonymisation date is `now` plus the grace period.
+async fn send_notice(state: &AppState, row: &Row, now: DateTime<Utc>) -> bool {
     let (Some(mailer), Some(email)) = (&state.mailer, row.email.as_deref()) else {
-        return;
+        return false;
     };
-    let date = (missing_since + chrono::Duration::days(GRACE_DAYS)).format("%Y-%m-%d");
+    let date = (now + chrono::Duration::days(GRACE_DAYS)).format("%Y-%m-%d");
     let body = format!(
         "The hifiberry.com account this hbfm account belongs to no longer exists. \
 Your connected devices have been disconnected. On {date} your hbfm account will be \
@@ -173,14 +223,16 @@ mistake, contact HiFiBerry support before then."
     );
     if mailer.send(email, NOTICE_SUBJECT, &body).await.is_err() {
         tracing::warn!(user = row.id, "sending the deletion notice failed");
-        return;
+        return false;
     }
     if let Err(e) = sqlx::query("UPDATE users SET deletion_notice_sent_at = $2 WHERE id = $1")
         .bind(row.id)
-        .bind(state.clock.now())
+        .bind(now)
         .execute(&state.db)
         .await
     {
         tracing::warn!(user = row.id, "recording the deletion notice failed: {e}");
+        return false;
     }
+    true
 }

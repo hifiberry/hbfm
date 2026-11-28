@@ -65,6 +65,8 @@ impl HttpLoginProvider {
     ) -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
+            // A redirect on a lookup is an unexpected answer, not a result.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("static reqwest client configuration is valid");
         HttpLoginProvider {

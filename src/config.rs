@@ -48,6 +48,12 @@ impl Config {
                 .context("HBFM_TRUST_FORWARDED must be true or false")?,
             Err(_) => false,
         };
+        let login_user_url = optional("HBFM_LOGIN_USER_URL");
+        if let Some(u) = &login_user_url {
+            if !u.contains("{id}") {
+                anyhow::bail!("HBFM_LOGIN_USER_URL must contain {{id}}");
+            }
+        }
         Ok(Config {
             database_url: required("HBFM_DATABASE_URL")?,
             base_url: required("HBFM_BASE_URL")?,
@@ -57,7 +63,7 @@ impl Config {
             bind,
             secure_cookies,
             lastfm_api_key: optional("HBFM_LASTFM_API_KEY"),
-            login_user_url: optional("HBFM_LOGIN_USER_URL"),
+            login_user_url,
             smtp_url: optional("HBFM_SMTP_URL"),
             mail_from: optional("HBFM_MAIL_FROM"),
             trust_forwarded,

@@ -73,10 +73,28 @@ async fn gone_account_revoked_and_notified(pool: PgPool) {
     hbfm::web::session::create(&app.db, uid, app.clock.now())
         .await
         .unwrap();
+    let aid = app_id(&app).await;
+    sqlx::query("INSERT INTO auth_tokens (token, application_id, user_id, created_at) VALUES ($1, $2, $3, $4)")
+        .bind("pending")
+        .bind(aid)
+        .bind(uid)
+        .bind(app.clock.now())
+        .execute(&app.db)
+        .await
+        .unwrap();
     app.login.set_existence(1, Existence::Gone);
 
     let s = daily(&app.state).await.unwrap();
     assert_eq!((s.checked, s.gone, s.anonymised, s.errors), (1, 1, 0, 0));
+    assert_eq!(
+        count(
+            &app,
+            "SELECT COUNT(*) FROM auth_tokens WHERE user_id = $1",
+            uid
+        )
+        .await,
+        0
+    );
     assert_eq!(count(&app, API, uid).await, 0);
     assert_eq!(count(&app, WEB, uid).await, 0);
     let sent = app.mailer.sent();
@@ -198,8 +216,8 @@ async fn notice_retried_when_mail_failed(pool: PgPool) {
     daily(&app.state).await.unwrap();
     let sent = app.mailer.sent();
     assert_eq!(sent.len(), 1);
-    // The date counts from when the account went missing, not from the retry.
-    assert!(sent[0].2.contains("On 2026-01-31 "));
+    // The date counts from the day the notice goes out.
+    assert!(sent[0].2.contains("On 2026-02-01 "));
 }
 
 #[sqlx::test]
@@ -256,11 +274,11 @@ async fn old_tokens_and_expired_sessions_deleted(pool: PgPool) {
 #[tokio::test]
 async fn http_user_exists_contract() {
     let server = MockServer::start().await;
-    for (id, status) in [(1, 200), (2, 404), (3, 500)] {
+    for (id, status) in [(1, 200), (2, 404), (3, 500), (4, 302)] {
         Mock::given(method("GET"))
             .and(path(format!("/users/{id}")))
             .and(header("X-Login-Secret", "s3"))
-            .respond_with(ResponseTemplate::new(status))
+            .respond_with(ResponseTemplate::new(status).insert_header("Location", "/users/1"))
             .mount(&server)
             .await;
     }
@@ -273,4 +291,119 @@ async fn http_user_exists_contract() {
     assert!(p.user_exists(1).await.unwrap());
     assert!(!p.user_exists(2).await.unwrap());
     assert!(p.user_exists(3).await.is_err());
+    // A redirect is not followed and is an error.
+    assert!(p.user_exists(4).await.is_err());
+}
+
+#[sqlx::test]
+async fn grace_period_counts_from_the_notice(pool: PgPool) {
+    let app = app(pool);
+    let uid = user(&app, 1, "alice").await;
+    app.login.set_existence(1, Existence::Gone);
+    app.mailer.set_failing(true);
+    daily(&app.state).await.unwrap();
+    app.clock.advance(Duration::days(40));
+    let s = daily(&app.state).await.unwrap();
+    // Missing for 40 days but never notified: not anonymised.
+    assert_eq!((s.anonymised, s.unnotified), (0, 1));
+    app.mailer.set_failing(false);
+    daily(&app.state).await.unwrap();
+    assert_eq!(app.mailer.sent().len(), 1);
+    app.clock.advance(Duration::days(29));
+    assert_eq!(daily(&app.state).await.unwrap().anonymised, 0);
+    app.clock.advance(Duration::days(1));
+    assert_eq!(daily(&app.state).await.unwrap().anonymised, 1);
+    let deleted: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT deleted_at FROM users WHERE id = $1")
+            .bind(uid)
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+    assert!(deleted.is_some());
+}
+
+#[sqlx::test]
+async fn no_mailer_never_anonymises(pool: PgPool) {
+    let app = app(pool);
+    let uid = user(&app, 1, "alice").await;
+    add_api_session(&app, uid).await;
+    let mut state = app.state.clone();
+    state.mailer = None;
+    app.login.set_existence(1, Existence::Gone);
+    let s = daily(&state).await.unwrap();
+    assert_eq!(s.unnotified, 1);
+    assert_eq!(count(&app, API, uid).await, 0);
+    app.clock.advance(Duration::days(90));
+    let s = daily(&state).await.unwrap();
+    assert_eq!((s.anonymised, s.unnotified), (0, 1));
+    let deleted: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT deleted_at FROM users WHERE id = $1")
+            .bind(uid)
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+    assert!(deleted.is_none());
+}
+
+#[sqlx::test]
+async fn provider_error_on_day_30_does_not_anonymise(pool: PgPool) {
+    let app = app(pool);
+    let uid = user(&app, 1, "alice").await;
+    app.login.set_existence(1, Existence::Gone);
+    daily(&app.state).await.unwrap();
+    app.clock.advance(Duration::days(30));
+    app.login.set_existence(1, Existence::Error);
+    let s = daily(&app.state).await.unwrap();
+    assert_eq!((s.anonymised, s.errors), (0, 1));
+    let deleted: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT deleted_at FROM users WHERE id = $1")
+            .bind(uid)
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+    assert!(deleted.is_none());
+}
+
+async fn missing_count(app: &TestApp) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE missing_since IS NOT NULL")
+        .fetch_one(&app.db)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test]
+async fn mass_disappearance_is_refused(pool: PgPool) {
+    let app = app(pool);
+    for i in 1..=10 {
+        let uid = user(&app, i, &format!("u{i}")).await;
+        add_api_session(&app, uid).await;
+    }
+    for i in 1..=8 {
+        app.login.set_existence(i, Existence::Gone);
+    }
+    let s = daily(&app.state).await.unwrap();
+    assert!(s.refused);
+    assert_eq!(s.gone, 8);
+    assert_eq!(missing_count(&app).await, 0);
+    let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM api_sessions")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(sessions, 10);
+    assert!(app.mailer.sent().is_empty());
+}
+
+#[sqlx::test]
+async fn a_few_gone_among_many_are_handled(pool: PgPool) {
+    let app = app(pool);
+    for i in 1..=100 {
+        user(&app, i, &format!("u{i}")).await;
+    }
+    app.login.set_existence(1, Existence::Gone);
+    app.login.set_existence(2, Existence::Gone);
+    let s = daily(&app.state).await.unwrap();
+    assert!(!s.refused);
+    assert_eq!(s.checked, 100);
+    assert_eq!(missing_count(&app).await, 2);
+    assert_eq!(app.mailer.sent().len(), 2);
 }
