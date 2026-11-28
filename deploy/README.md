@@ -56,6 +56,7 @@ Every variable lives in `hbfm.env`; `hbfm.env.example` has the template.
 | `HBFM_BIND` | no | Listen address, default `0.0.0.0:8080`. Leave it: the compose file maps this port. |
 | `HBFM_SECURE_COOKIES` | no | Default `true`. Keep `true` behind TLS. |
 | `HBFM_TRUST_FORWARDED` | no | Default `false`. Set `true` behind the reverse proxy: the rightmost `X-Forwarded-For` entry is then taken as the client address (used for rate limits). |
+| `RUST_LOG` | no | Log filter, default `info` (for example `warn`, or `hbfm=debug`). Logs go to stderr; they never contain passwords or listening data. |
 | `HBFM_LASTFM_API_KEY` | no | Enables importing history from Last.fm. |
 | `HBFM_LOGIN_USER_URL` | no | User lookup URL containing `{id}`; enables the daily account check. See below. |
 | `HBFM_SMTP_URL` | no | Outgoing mail, `smtps://user:pass@host:port`. Needs `HBFM_MAIL_FROM` too. |
@@ -100,7 +101,8 @@ without an email address are never anonymised automatically.
 `backup.sh` writes a custom-format dump to
 `${BACKUP_DIR:-/var/backups/hbfm}/hbfm-YYYYmmdd-HHMM.dump` (through a `.part`
 file, so a failed run leaves no truncated dump) and deletes dumps older than
-30 days. It exits non-zero on failure. A daily cron line, as a user who may
+30 days (43200 minutes, so nothing outlives the 30 days promised to users). Dumps
+and the directory are created owner-only (0600 / 0700). It exits non-zero on failure. A daily cron line, as a user who may
 run `docker`:
 
 ```cron
@@ -116,14 +118,13 @@ Restore into an empty database. To replace a running deployment:
 
 ```sh
 docker compose stop hbfm
-docker compose exec -T db dropdb -U hbfm --if-exists hbfm
-docker compose exec -T db createdb -U hbfm hbfm
-docker compose exec -T db pg_restore -U hbfm -d hbfm --no-owner < /var/backups/hbfm/hbfm-20260101-0315.dump
+docker compose exec -T db sh -c 'dropdb -U "$POSTGRES_USER" --if-exists "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
+docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner' < /var/backups/hbfm/hbfm-20260101-0315.dump
 docker compose start hbfm
 ```
 
-Use the `POSTGRES_USER` and `POSTGRES_DB` values from `hbfm.env` in place of
-`hbfm`. `pg_restore --list <dump>` shows what a dump contains.
+The `db` container has the values from `hbfm.env` in its environment, so the
+commands need no editing. `pg_restore --list <dump>` shows what a dump contains.
 
 ## Upgrading
 

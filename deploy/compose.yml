@@ -1,5 +1,7 @@
 # Run from this directory: `docker compose up -d`.
 # Copy hbfm.env.example to hbfm.env and edit it first.
+name: hbfm
+
 services:
   hbfm:
     image: ${HBFM_IMAGE:-hbfm:latest}
@@ -10,6 +12,8 @@ services:
       db:
         condition: service_healthy
     restart: unless-stopped
+    # Above the app's 10 s bound for stopping its background tasks.
+    stop_grace_period: 20s
     ports:
       - "127.0.0.1:8080:8080"
 
