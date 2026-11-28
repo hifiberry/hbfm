@@ -12,10 +12,9 @@ use serde::Deserialize;
 
 use super::session::{self, CurrentUser};
 use crate::api::auth::{approve_token, ApproveError};
-use crate::login::LoginError;
 use crate::scrobbles;
 use crate::state::AppState;
-use crate::users;
+use crate::users::{self, AuthError};
 
 #[derive(Template)]
 #[template(path = "login.html")]
@@ -54,6 +53,14 @@ fn render<T: Template>(status: StatusCode, page: T) -> Response {
 
 fn error_page(status: StatusCode, message: &str) -> Response {
     render(status, ErrorPage { message })
+}
+
+/// The page for a failure on hbfm's side (database unreachable and so on).
+pub(super) fn unavailable() -> Response {
+    error_page(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Something went wrong on our side, try again later.",
+    )
 }
 
 #[derive(Deserialize)]
@@ -140,8 +147,8 @@ pub async fn login(
         .into_response()
 }
 
-fn log_provider_error(e: &LoginError) {
-    tracing::warn!("login provider failed: {e}");
+fn log_provider_error(e: &AuthError) {
+    tracing::warn!("could not check a login: {e}");
 }
 
 pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {

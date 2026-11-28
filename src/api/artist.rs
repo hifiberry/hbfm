@@ -1,8 +1,8 @@
 //! `artist.getInfo`, answered from hbfm's own scrobbles.
 
 use super::response::{ApiError, Node};
-use super::track::{db_error, field, info_user, url_component};
-use super::{Call, MethodResult};
+use super::track::{field, info_user, url_component};
+use super::{db_error, Call, MethodResult};
 use crate::normalise::normalise;
 use crate::scrobbles;
 

@@ -109,25 +109,42 @@ pub async fn find_or_create(
     anyhow::bail!("no free username found for provider user {}", p.id)
 }
 
-pub async fn by_username(db: &PgPool, username: &str) -> Option<User> {
+pub async fn by_username(db: &PgPool, username: &str) -> Result<Option<User>, sqlx::Error> {
     sqlx::query_as("SELECT id, username, email, display_name FROM users WHERE username = $1 AND deleted_at IS NULL")
     .bind(username)
     .fetch_optional(db)
     .await
-    .ok()
-    .flatten()
 }
 
-pub async fn by_id(db: &PgPool, id: i64) -> Option<User> {
+pub async fn by_id<'e, E>(db: E, id: i64) -> Result<Option<User>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
     sqlx::query_as(
         "SELECT id, username, email, display_name FROM users WHERE id = $1 AND deleted_at IS NULL",
     )
     .bind(id)
     .fetch_optional(db)
     .await
-    .ok()
-    .flatten()
 }
+
+/// Why a login could not be checked (as opposed to being wrong).
+#[derive(Debug)]
+pub enum AuthError {
+    Provider(crate::login::LoginError),
+    Database(sqlx::Error),
+}
+
+impl std::fmt::Display for AuthError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AuthError::Provider(e) => write!(f, "{e}"),
+            AuthError::Database(e) => write!(f, "database error during login: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for AuthError {}
 
 /// Check a login against the provider. When the typed name is not accepted
 /// but is an hbfm username, retry with the stored email (the provider knows
@@ -137,13 +154,20 @@ pub async fn authenticate(
     provider: &dyn crate::login::LoginProvider,
     name: &str,
     password: &str,
-) -> Result<Option<ProviderUser>, crate::login::LoginError> {
-    let found = provider.authenticate(name, password).await?;
+) -> Result<Option<ProviderUser>, AuthError> {
+    let found = provider
+        .authenticate(name, password)
+        .await
+        .map_err(AuthError::Provider)?;
     if found.is_some() {
         return Ok(found);
     }
-    match by_username(db, name).await.and_then(|u| u.email) {
-        Some(email) => provider.authenticate(&email, password).await,
+    let stored = by_username(db, name).await.map_err(AuthError::Database)?;
+    match stored.and_then(|u| u.email) {
+        Some(email) => provider
+            .authenticate(&email, password)
+            .await
+            .map_err(AuthError::Provider),
         None => Ok(None),
     }
 }

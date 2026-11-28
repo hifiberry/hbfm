@@ -4,7 +4,7 @@ use chrono::{DateTime, Duration, Utc};
 use sqlx::PgPool;
 
 use super::response::{ApiError, Node};
-use super::{Call, MethodResult};
+use super::{db_error, Call, MethodResult};
 use crate::apps::random_hex;
 use crate::state::{AppState, Clock};
 use crate::users::{self, User};
@@ -17,11 +17,6 @@ pub enum ApproveError {
     Unknown,
     Expired,
     Db,
-}
-
-fn db_error(e: sqlx::Error) -> ApiError {
-    tracing::warn!("database error in auth: {e}");
-    ApiError::new(8)
 }
 
 /// Approve a token for a user (the web approval page). Approval is recorded
@@ -181,7 +176,7 @@ pub async fn get_session(call: &Call<'_>) -> MethodResult {
     if now - created_at > Duration::minutes(TOKEN_LIFETIME_MINUTES) {
         return Err(ApiError::new(15));
     }
-    let Some(user) = users::by_id(&call.state.db, user_id).await else {
+    let Some(user) = users::by_id(&mut *tx, user_id).await.map_err(db_error)? else {
         return Err(ApiError::new(4));
     };
     sqlx::query("DELETE FROM auth_tokens WHERE token = $1")
@@ -200,8 +195,8 @@ pub async fn get_mobile_session(call: &Call<'_>) -> MethodResult {
     let name = call.params.require("username")?;
     let password = call.params.require("password")?;
     let state = call.state;
-    let provider_error = |e: crate::login::LoginError| {
-        tracing::warn!("login provider failed: {e}");
+    let provider_error = |e: users::AuthError| {
+        tracing::warn!("could not check a login: {e}");
         ApiError::new(8)
     };
     let found = users::authenticate(&state.db, &*state.login, name, password)

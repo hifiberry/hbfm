@@ -471,3 +471,15 @@ async fn rename_of_deleted_account_changes_nothing(pool: PgPool) {
         .unwrap();
     assert_eq!(name, "alice");
 }
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn session_lookup_database_error_is_503_not_logged_out(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let (_, cookie) = user_with_cookie(&app, 1, "alice").await;
+    app.db.close().await;
+    for uri in ["/", "/account"] {
+        let r = page(&app, &cookie, uri).await;
+        assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+        assert!(r.body.contains("try again later"), "{}", r.body);
+    }
+}

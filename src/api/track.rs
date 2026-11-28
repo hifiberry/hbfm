@@ -4,7 +4,7 @@ use chrono::{DateTime, Duration, Utc};
 
 use super::auth::session_user;
 use super::response::{ApiError, Node};
-use super::{Call, MethodResult, Params};
+use super::{db_error, Call, MethodResult, Params};
 use crate::normalise::normalise;
 use crate::nowplaying::{NowPlayingEntry, DEFAULT_DURATION};
 use crate::scrobbles::{self, NewScrobble, Source, Verdict};
@@ -140,11 +140,6 @@ fn scrobble_node(e: &Entry, verdict: Verdict) -> Node {
         Verdict::Ignore(c) => c,
     };
     entry_node("scrobble", &e.scrobble, Some(e.timestamp), code)
-}
-
-pub(super) fn db_error(e: impl std::fmt::Display) -> ApiError {
-    tracing::warn!("database error in track.*: {e}");
-    ApiError::new(8)
 }
 
 pub async fn scrobble(call: &Call<'_>) -> MethodResult {
@@ -298,6 +293,7 @@ pub(super) async fn info_user(call: &Call<'_>) -> Result<Option<User>, ApiError>
         None => Ok(None),
         Some(name) => users::by_username(&call.state.db, name.trim())
             .await
+            .map_err(db_error)?
             .map(Some)
             .ok_or_else(|| ApiError::with_message(6, "User not found")),
     }

@@ -87,42 +87,43 @@ pub fn clear_cookie(config: &Config) -> String {
     )
 }
 
-/// The user behind a valid, unexpired session cookie. Cached for five
-/// minutes; the session's own expiry is still checked on every hit.
-pub async fn lookup(state: &AppState, headers: &HeaderMap) -> Option<User> {
-    let id = cookie_id(headers)?;
+type SessionRow = (i64, String, Option<String>, Option<String>, DateTime<Utc>);
+
+/// The user behind a valid, unexpired session cookie; `Ok(None)` when the
+/// request carries no live session. Cached for five minutes; the session's
+/// own expiry is still checked on every hit.
+pub async fn lookup(state: &AppState, headers: &HeaderMap) -> Result<Option<User>, sqlx::Error> {
+    let Some(id) = cookie_id(headers) else {
+        return Ok(None);
+    };
     let now = state.clock.now();
     if let Some((user, expires_at)) = state.caches.web_session(&id).await {
-        return (expires_at > now).then_some(user);
+        return Ok((expires_at > now).then_some(user));
     }
     let ticket = state.caches.ticket();
-    let (user, expires_at): (User, DateTime<Utc>) = {
-        let row: (i64, String, Option<String>, Option<String>, DateTime<Utc>) = sqlx::query_as(
-            "SELECT u.id, u.username, u.email, u.display_name, s.expires_at
+    let row: Option<SessionRow> = sqlx::query_as(
+        "SELECT u.id, u.username, u.email, u.display_name, s.expires_at
              FROM web_sessions s JOIN users u ON u.id = s.user_id
              WHERE s.id = $1 AND s.expires_at > $2 AND u.deleted_at IS NULL",
-        )
-        .bind(&id)
-        .bind(now)
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten()?;
-        (
-            User {
-                id: row.0,
-                username: row.1,
-                email: row.2,
-                display_name: row.3,
-            },
-            row.4,
-        )
+    )
+    .bind(&id)
+    .bind(now)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let user = User {
+        id: row.0,
+        username: row.1,
+        email: row.2,
+        display_name: row.3,
     };
     state
         .caches
-        .put_web_session(ticket, &id, user.clone(), expires_at)
+        .put_web_session(ticket, &id, user.clone(), row.4)
         .await;
-    Some(user)
+    Ok(Some(user))
 }
 
 impl FromRequestParts<AppState> for CurrentUser {
@@ -132,8 +133,13 @@ impl FromRequestParts<AppState> for CurrentUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        if let Some(user) = lookup(state, &parts.headers).await {
-            return Ok(CurrentUser(user));
+        match lookup(state, &parts.headers).await {
+            Ok(Some(user)) => return Ok(CurrentUser(user)),
+            Ok(None) => {}
+            Err(e) => {
+                tracing::error!("database error looking up a web session: {e}");
+                return Err(super::pages::unavailable());
+            }
         }
         let original = parts
             .uri

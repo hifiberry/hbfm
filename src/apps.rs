@@ -1,5 +1,6 @@
 use sqlx::PgPool;
 
+use crate::api::db_error;
 use crate::api::response::ApiError;
 use crate::cache::Caches;
 
@@ -10,10 +11,6 @@ pub struct Application {
     pub secret: Option<String>,
     pub name: Option<String>,
     pub blocked: bool,
-}
-
-fn db_error(_: sqlx::Error) -> ApiError {
-    ApiError::new(8)
 }
 
 /// Look up an application by API key, recording unknown keys (without a

@@ -69,7 +69,7 @@ async fn second_login_refreshes_email_keeps_username(db: PgPool) {
     assert_eq!(second.username, "sam");
     assert_eq!(second.email.as_deref(), Some("new@example.com"));
     assert_eq!(second.display_name.as_deref(), Some("New"));
-    let stored = users::by_id(&db, first.id).await.unwrap();
+    let stored = users::by_id(&db, first.id).await.unwrap().unwrap();
     assert_eq!(stored.email.as_deref(), Some("new@example.com"));
 }
 
@@ -78,15 +78,21 @@ async fn lookups_skip_deleted_users(db: PgPool) {
     let u = users::find_or_create(&db, &pu(1, "a@example.com", None, Some("gone")), "a")
         .await
         .unwrap();
-    assert_eq!(users::by_username(&db, "gone").await.unwrap().id, u.id);
-    assert_eq!(users::by_id(&db, u.id).await.unwrap().username, "gone");
+    assert_eq!(
+        users::by_username(&db, "gone").await.unwrap().unwrap().id,
+        u.id
+    );
+    assert_eq!(
+        users::by_id(&db, u.id).await.unwrap().unwrap().username,
+        "gone"
+    );
     sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
         .bind(u.id)
         .execute(&db)
         .await
         .unwrap();
-    assert!(users::by_username(&db, "gone").await.is_none());
-    assert!(users::by_id(&db, u.id).await.is_none());
+    assert!(users::by_username(&db, "gone").await.unwrap().is_none());
+    assert!(users::by_id(&db, u.id).await.unwrap().is_none());
 }
 
 #[sqlx::test(migrator = "hbfm::MIGRATOR")]
@@ -127,4 +133,11 @@ fn base_username_rules() {
         base_username(&p(Some("deleted-9"), "e@x.org"), ""),
         "deleted-9"
     );
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn lookups_report_database_errors(db: PgPool) {
+    db.close().await;
+    assert!(users::by_id(&db, 1).await.is_err());
+    assert!(users::by_username(&db, "anyone").await.is_err());
 }

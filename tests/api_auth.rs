@@ -273,9 +273,15 @@ async fn mobile_session_creates_account_on_first_use(pool: PgPool) {
     let (app, key, secret) = setup(pool).await;
     app.login
         .add("bob", "pw", provider_user(7, "b@example.com", "bob"));
-    assert!(hbfm::users::by_username(&app.db, "bob").await.is_none());
+    assert!(hbfm::users::by_username(&app.db, "bob")
+        .await
+        .unwrap()
+        .is_none());
     mobile(&app, &key, &secret, "bob", "pw").await;
-    let u = hbfm::users::by_username(&app.db, "bob").await.unwrap();
+    let u = hbfm::users::by_username(&app.db, "bob")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(u.email.as_deref(), Some("b@example.com"));
 }
 
@@ -395,4 +401,45 @@ async fn token_approved_by_one_user_cannot_be_taken_over(pool: PgPool) {
         .unwrap();
     let v = get_session(&app, &key, &secret, &t).await;
     assert_eq!(v["session"]["name"], "alice", "{v}");
+}
+
+/// Resolve `key` once so the application is cached and survives a closed pool.
+async fn warm_app_cache(app: &TestApp, key: &str) {
+    token(app, key).await;
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn get_session_closed_pool_is_8(pool: PgPool) {
+    let (app, key, secret) = setup(pool).await;
+    warm_app_cache(&app, &key).await;
+    app.db.close().await;
+    let v = get_session(&app, &key, &secret, "whatever").await;
+    assert_eq!(v["error"], 8, "{v}");
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn get_session_user_lookup_error_is_8_not_4(pool: PgPool) {
+    let (app, key, secret) = setup(pool).await;
+    let user = new_user(&app, 1, "a@example.com", "alice").await;
+    let t = token(&app, &key).await;
+    auth::approve_token(&app.db, &*app.clock, &t, user.id)
+        .await
+        .unwrap();
+    // The token row is readable, but the user lookup fails.
+    sqlx::query("ALTER TABLE users RENAME TO users_unavailable")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let v = get_session(&app, &key, &secret, &t).await;
+    assert_eq!(v["error"], 8, "{v}");
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn get_mobile_session_closed_pool_is_8_not_4(pool: PgPool) {
+    let (app, key, secret) = setup(pool).await;
+    warm_app_cache(&app, &key).await;
+    app.db.close().await;
+    // The provider rejects the typed name, so hbfm looks the name up itself.
+    let v = mobile(&app, &key, &secret, "alice", "pw").await;
+    assert_eq!(v["error"], 8, "{v}");
 }

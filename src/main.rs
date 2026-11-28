@@ -6,6 +6,7 @@ use hbfm::{
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    init_logging();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
         .iter()
@@ -36,6 +37,20 @@ entry expires (up to 10 minutes)."
     }
 }
 
+/// Log to stderr at `info` unless `RUST_LOG` says otherwise. Nothing logged
+/// may carry a password or what a user played, so there is no per-request
+/// log line (getInfo URLs name tracks).
+fn init_logging() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
+        .compact()
+        .init();
+}
+
 async fn connect() -> anyhow::Result<sqlx::PgPool> {
     let config = Config::from_env()?;
     let db = sqlx::PgPool::connect(&config.database_url).await?;
@@ -62,6 +77,7 @@ async fn serve() -> anyhow::Result<()> {
         now_playing: NowPlaying::default(),
     };
     let listener = tokio::net::TcpListener::bind(bind).await?;
+    tracing::info!("listening on {}", listener.local_addr()?);
     axum::serve(listener, hbfm::router(state)).await?;
     Ok(())
 }

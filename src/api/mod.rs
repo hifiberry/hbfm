@@ -31,6 +31,13 @@ pub struct Call<'a> {
 
 pub type MethodResult = Result<Node, ApiError>;
 
+/// Map a database failure to error 8, logging it. The log line names only
+/// the failure, never request data.
+pub(crate) fn db_error(e: impl std::fmt::Display) -> ApiError {
+    tracing::error!("database error: {e}");
+    ApiError::new(8)
+}
+
 /// The `/2.0/` endpoint, for GET and POST alike.
 pub async fn handler(State(state): State<AppState>, uri: Uri, body: Bytes) -> Response {
     let body = (!body.is_empty()).then_some(&body[..]);
