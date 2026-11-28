@@ -26,6 +26,7 @@ pub fn routes() -> Router<AppState> {
         .route("/account/delete", post(pages::delete_account))
         .route("/account/username", post(pages::change_username))
         .route("/account/sessions/{id}/revoke", post(pages::revoke_session))
+        .route("/privacy", get(pages::privacy))
         .route("/login", get(pages::login_form).post(pages::login))
         .route("/logout", post(pages::logout))
         .route("/api/auth", get(pages::approve_form))

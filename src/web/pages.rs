@@ -41,6 +41,10 @@ struct ApprovedPage;
 struct DeletedPage;
 
 #[derive(Template)]
+#[template(path = "privacy.html")]
+struct PrivacyPage;
+
+#[derive(Template)]
 #[template(path = "error.html")]
 struct ErrorPage<'a> {
     message: &'a str,
@@ -66,6 +70,10 @@ pub(super) fn unavailable() -> Response {
         StatusCode::SERVICE_UNAVAILABLE,
         "Something went wrong on our side, try again later.",
     )
+}
+
+pub async fn privacy() -> Response {
+    render(StatusCode::OK, PrivacyPage)
 }
 
 #[derive(Deserialize)]
