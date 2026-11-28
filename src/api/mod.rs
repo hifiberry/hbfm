@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod response;
 pub mod signature;
+pub mod track;
 
 use std::collections::BTreeMap;
 
@@ -71,6 +72,7 @@ async fn dispatch(call: Call<'_>) -> MethodResult {
         "auth.gettoken" => auth::get_token(&call).await,
         "auth.getsession" => auth::get_session(&call).await,
         "auth.getmobilesession" => auth::get_mobile_session(&call).await,
+        "track.scrobble" => track::scrobble(&call).await,
         _ => Err(ApiError::new(3)),
     }
 }

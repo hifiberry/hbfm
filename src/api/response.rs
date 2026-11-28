@@ -159,9 +159,15 @@ fn escape_into(s: &str, out: &mut String, attr: bool) {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' if attr => out.push_str("&quot;"),
-            c => out.push(c),
+            c if is_xml_char(c) => out.push(c),
+            _ => {}
         }
     }
+}
+
+/// XML 1.0 `Char`: other characters cannot appear in a document at all.
+fn is_xml_char(c: char) -> bool {
+    matches!(c, '\u{9}' | '\u{A}' | '\u{D}' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
 }
 
 const XML_HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
@@ -310,6 +316,20 @@ mod tests {
         assert_eq!(
             body(render(&Node::elem("toptags", vec![]), Format::Json)).await,
             r#"{"toptags":{}}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn xml_drops_chars_illegal_in_xml_1_0() {
+        let n = Node::text(
+            "name",
+            "a\u{0}b\u{1}c\u{b}d\u{c}e\u{1f}f\u{fffe}g\u{ffff}h\ti\nj\rk\u{10000}",
+        )
+        .attr("k", "x\u{8}y");
+        let b = body(render(&n, Format::Xml)).await;
+        assert!(
+            b.contains("<name k=\"xy\">abcdefgh\ti\nj\rk\u{10000}</name>"),
+            "{b:?}"
         );
     }
 
