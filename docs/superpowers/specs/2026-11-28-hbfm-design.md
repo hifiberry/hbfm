@@ -130,6 +130,8 @@ instances is not a first-version requirement.
   account created with the default username, as at a first website login.
 - **API session keys** do not expire (Last.fm behaviour, which clients rely
   on); the user can see and revoke them on the website ("connected devices").
+  A key is valid only with the `api_key` it was issued to; under any other
+  key it is error 9, as on Last.fm.
 - **The user name** returned to clients and shown on the site is a per-user
   hbfm username, chosen at first login (defaulting to the WordPress login
   name, made unique). It is not the email address.

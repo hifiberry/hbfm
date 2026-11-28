@@ -88,14 +88,22 @@ where
     Ok(key)
 }
 
-/// Resolve a session key to its user and record the use. An unknown key, or
-/// one whose user is deleted, is error 9; a database failure is error 8.
+/// Resolve a session key to its user and record the use. An unknown key, one
+/// whose user is deleted, or one issued to a different application than
+/// `application_id` is error 9; a database failure is error 8.
 /// Cached for ten minutes; `last_used_at` is written at most once a minute
 /// per key (the first use after start always writes).
-pub async fn session_user(state: &AppState, sk: &str) -> Result<User, ApiError> {
+pub async fn session_user(
+    state: &AppState,
+    sk: &str,
+    application_id: i64,
+) -> Result<User, ApiError> {
     let now = state.clock.now();
     let caches = &state.caches;
-    if let Some(user) = caches.api_session(sk).await {
+    if let Some((user, owner)) = caches.api_session(sk).await {
+        if owner != application_id {
+            return Err(ApiError::new(9));
+        }
         if caches.last_used_due(sk, now).await {
             let r = sqlx::query("UPDATE api_sessions SET last_used_at = $2 WHERE session_key = $1")
                 .bind(sk)
@@ -115,17 +123,21 @@ pub async fn session_user(state: &AppState, sk: &str) -> Result<User, ApiError> 
     let user: Option<User> = sqlx::query_as(
         "UPDATE api_sessions s SET last_used_at = $2
          FROM users u
-         WHERE s.session_key = $1 AND u.id = s.user_id AND u.deleted_at IS NULL
+         WHERE s.session_key = $1 AND s.application_id = $3
+           AND u.id = s.user_id AND u.deleted_at IS NULL
          RETURNING u.id, u.username, u.email, u.display_name",
     )
     .bind(sk)
     .bind(now)
+    .bind(application_id)
     .fetch_optional(&state.db)
     .await
     .map_err(db_error)?;
     let user = user.ok_or_else(|| ApiError::new(9))?;
     caches.last_used_due(sk, now).await;
-    caches.put_api_session(ticket, sk, user.clone()).await;
+    caches
+        .put_api_session(ticket, sk, user.clone(), application_id)
+        .await;
     Ok(user)
 }
 

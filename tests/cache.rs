@@ -175,9 +175,10 @@ async fn rename_visible_in_api_session_response(pool: PgPool) {
     let app = TestApp::new(pool);
     let u = user(&app, 1, "alice").await;
     let sk = api_session(&app, u.id, "k1").await;
+    let k1 = app_id(&app, "k1").await;
     let st = state(&app);
     assert_eq!(
-        auth::session_user(&st, &sk).await.unwrap().username,
+        auth::session_user(&st, &sk, k1).await.unwrap().username,
         "alice"
     );
     let c = cookie(&app, u.id).await;
@@ -192,7 +193,7 @@ async fn rename_visible_in_api_session_response(pool: PgPool) {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(
-        auth::session_user(&st, &sk).await.unwrap().username,
+        auth::session_user(&st, &sk, k1).await.unwrap().username,
         "alicia"
     );
     let p = app.get_with("/account", &[("cookie", &c)]).await;
@@ -262,6 +263,7 @@ async fn last_used_at_is_written_at_most_once_a_minute(pool: PgPool) {
     let app = TestApp::new(pool);
     let u = user(&app, 1, "alice").await;
     let sk = api_session(&app, u.id, "k1").await;
+    let k1 = app_id(&app, "k1").await;
     let st = state(&app);
     let last = || async {
         let (t,): (Option<chrono::DateTime<chrono::Utc>>,) =
@@ -273,12 +275,12 @@ async fn last_used_at_is_written_at_most_once_a_minute(pool: PgPool) {
         t
     };
     let t0 = app.clock.now();
-    auth::session_user(&st, &sk).await.unwrap();
+    auth::session_user(&st, &sk, k1).await.unwrap();
     assert_eq!(last().await, Some(t0), "first use writes");
     app.clock.advance(Duration::seconds(30));
-    auth::session_user(&st, &sk).await.unwrap();
+    auth::session_user(&st, &sk, k1).await.unwrap();
     assert_eq!(last().await, Some(t0), "within a minute: no write");
     app.clock.advance(Duration::seconds(31));
-    auth::session_user(&st, &sk).await.unwrap();
+    auth::session_user(&st, &sk, k1).await.unwrap();
     assert_eq!(last().await, Some(app.clock.now()), "after a minute: write");
 }

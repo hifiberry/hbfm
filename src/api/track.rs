@@ -144,7 +144,7 @@ fn scrobble_node(e: &Entry, verdict: Verdict) -> Node {
 
 pub async fn scrobble(call: &Call<'_>) -> MethodResult {
     let sk = call.params.get("sk").unwrap_or("");
-    let user = session_user(call.state, sk).await?;
+    let user = session_user(call.state, sk, call.app.id).await?;
     let entries = entry_indices(&call.params)?
         .into_iter()
         .map(|i| parse_entry(&call.params, i))
@@ -206,7 +206,7 @@ fn artist_and_track(p: &Params) -> Result<(String, String), ApiError> {
 
 pub async fn update_now_playing(call: &Call<'_>) -> MethodResult {
     let sk = call.params.get("sk").unwrap_or("");
-    let user = session_user(call.state, sk).await?;
+    let user = session_user(call.state, sk, call.app.id).await?;
     let p = &call.params;
     let (artist, track) = artist_and_track(p)?;
     let non_empty = |name| field(p, name, None).filter(|v| !v.is_empty());
@@ -247,7 +247,7 @@ pub async fn update_now_playing(call: &Call<'_>) -> MethodResult {
 
 pub async fn love(call: &Call<'_>) -> MethodResult {
     let sk = call.params.get("sk").unwrap_or("");
-    let user = session_user(call.state, sk).await?;
+    let user = session_user(call.state, sk, call.app.id).await?;
     let (artist, track) = artist_and_track(&call.params)?;
     scrobbles::love(
         &call.state.db,
@@ -264,7 +264,7 @@ pub async fn love(call: &Call<'_>) -> MethodResult {
 
 pub async fn unlove(call: &Call<'_>) -> MethodResult {
     let sk = call.params.get("sk").unwrap_or("");
-    let user = session_user(call.state, sk).await?;
+    let user = session_user(call.state, sk, call.app.id).await?;
     let (artist, track) = artist_and_track(&call.params)?;
     scrobbles::unlove(&call.state.db, user.id, &artist, &track)
         .await
@@ -287,7 +287,7 @@ pub(super) async fn info_user(call: &Call<'_>) -> Result<Option<User>, ApiError>
     let Some(sk) = p.get("sk") else {
         return Ok(None);
     };
-    let user = session_user(call.state, sk).await?;
+    let user = session_user(call.state, sk, call.app.id).await?;
     let named = ["username", "user"]
         .into_iter()
         .find_map(|n| p.get(n))

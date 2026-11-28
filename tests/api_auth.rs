@@ -111,7 +111,14 @@ async fn token_flow(pool: PgPool) {
     assert_eq!(v["session"]["name"], "alice", "{v}");
     let sk = v["session"]["key"].as_str().unwrap();
     assert!(is_hex32(sk), "{sk}");
-    let resolved = auth::session_user(&state_of(&app), sk).await.unwrap();
+    let app_id: i64 = sqlx::query_scalar("SELECT id FROM applications WHERE api_key = $1")
+        .bind(&key)
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    let resolved = auth::session_user(&state_of(&app), sk, app_id)
+        .await
+        .unwrap();
     assert_eq!(resolved.id, user.id);
 }
 
@@ -343,7 +350,10 @@ async fn session_user_unknown_deleted_and_last_used(pool: PgPool) {
     let (app, key, _) = setup(pool).await;
     let state = state_of(&app);
     assert_eq!(
-        auth::session_user(&state, "nope").await.unwrap_err().code,
+        auth::session_user(&state, "nope", 1)
+            .await
+            .unwrap_err()
+            .code,
         9
     );
     let user = new_user(&app, 1, "a@example.com", "alice").await;
@@ -356,7 +366,7 @@ async fn session_user_unknown_deleted_and_last_used(pool: PgPool) {
         .await
         .unwrap();
     app.clock.advance(Duration::minutes(5));
-    auth::session_user(&state, &sk).await.unwrap();
+    auth::session_user(&state, &sk, app_id).await.unwrap();
     let used: Option<chrono::DateTime<chrono::Utc>> =
         sqlx::query_scalar("SELECT last_used_at FROM api_sessions WHERE session_key = $1")
             .bind(&sk)
@@ -371,7 +381,13 @@ async fn session_user_unknown_deleted_and_last_used(pool: PgPool) {
         .unwrap();
     // Anonymisation drops the user's cached sessions (see `Caches`).
     state.caches.forget_user_sessions(user.id).await;
-    assert_eq!(auth::session_user(&state, &sk).await.unwrap_err().code, 9);
+    assert_eq!(
+        auth::session_user(&state, &sk, app_id)
+            .await
+            .unwrap_err()
+            .code,
+        9
+    );
 }
 
 #[sqlx::test(migrator = "hbfm::MIGRATOR")]
@@ -379,7 +395,10 @@ async fn session_user_database_error_is_8_not_9(pool: PgPool) {
     let (app, _, _) = setup(pool).await;
     let state = state_of(&app);
     app.db.close().await;
-    assert_eq!(auth::session_user(&state, "any").await.unwrap_err().code, 8);
+    assert_eq!(
+        auth::session_user(&state, "any", 1).await.unwrap_err().code,
+        8
+    );
 }
 
 #[sqlx::test(migrator = "hbfm::MIGRATOR")]
@@ -442,4 +461,49 @@ async fn get_mobile_session_closed_pool_is_8_not_4(pool: PgPool) {
     // The provider rejects the typed name, so hbfm looks the name up itself.
     let v = mobile(&app, &key, &secret, "alice", "pw").await;
     assert_eq!(v["error"], 8, "{v}");
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn session_key_only_works_with_its_own_application(pool: PgPool) {
+    let (app, key_a, secret_a) = setup(pool).await;
+    let (key_b, secret_b) = hbfm::apps::register(&app.db, "other").await.unwrap();
+    let user = new_user(&app, 1, "a@example.com", "alice").await;
+    let app_a: i64 = sqlx::query_scalar("SELECT id FROM applications WHERE api_key = $1")
+        .bind(&key_a)
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    let sk = auth::create_session(&app.db, user.id, app_a, app.clock.now())
+        .await
+        .unwrap();
+    let now_playing = |key: &'static str| {
+        [
+            ("method", "track.updateNowPlaying"),
+            ("artist", "A"),
+            ("track", key),
+            ("sk", sk.as_str()),
+        ]
+    };
+    // Uncached: the wrong application is refused.
+    let v = call(&app, &key_b, Some(&secret_b), &now_playing("t")).await;
+    assert_eq!(v["error"], 9, "{v}");
+    // The right one works (and caches the session) ...
+    let v = call(&app, &key_a, Some(&secret_a), &now_playing("t")).await;
+    assert!(v.get("nowplaying").is_some(), "{v}");
+    // ... and the cached session is still refused to the wrong one.
+    let v = call(&app, &key_b, Some(&secret_b), &now_playing("t")).await;
+    assert_eq!(v["error"], 9, "{v}");
+    let v = call(
+        &app,
+        &key_b,
+        None,
+        &[
+            ("method", "track.getInfo"),
+            ("artist", "A"),
+            ("track", "t"),
+            ("sk", &sk),
+        ],
+    )
+    .await;
+    assert_eq!(v["error"], 9, "{v}");
 }

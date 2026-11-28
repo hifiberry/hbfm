@@ -33,8 +33,9 @@ struct Inner {
     apps: Cache<String, Application>,
     // Account anonymisation (plan 2) must invalidate the user's cached
     // sessions here, as rename does.
-    /// session_key -> user. Invalidated on revoke and rename.
-    api_sessions: Cache<String, User>,
+    /// session_key -> (user, application the key was issued to).
+    /// Invalidated on revoke and rename.
+    api_sessions: Cache<String, (User, i64)>,
     /// web session id -> (user, session expiry). Invalidated on logout and rename.
     web_sessions: Cache<String, (User, DateTime<Utc>)>,
     /// user_id -> first history page (no `q`, no `before`).
@@ -134,13 +135,24 @@ impl Caches {
 
     // api sessions
 
-    pub(crate) async fn api_session(&self, key: &str) -> Option<User> {
+    pub(crate) async fn api_session(&self, key: &str) -> Option<(User, i64)> {
         self.inner.api_sessions.get(key).await
     }
 
-    pub(crate) async fn put_api_session(&self, t: Ticket, key: &str, user: User) {
-        self.keep(&self.inner.api_sessions, t, key.to_string(), user)
-            .await;
+    pub(crate) async fn put_api_session(
+        &self,
+        t: Ticket,
+        key: &str,
+        user: User,
+        application_id: i64,
+    ) {
+        self.keep(
+            &self.inner.api_sessions,
+            t,
+            key.to_string(),
+            (user, application_id),
+        )
+        .await;
     }
 
     pub(crate) async fn forget_api_session(&self, key: &str) {
@@ -200,7 +212,7 @@ impl Caches {
         let _ = self
             .inner
             .api_sessions
-            .invalidate_entries_if(move |_, u| u.id == user_id);
+            .invalidate_entries_if(move |_, (u, _)| u.id == user_id);
         let _ = self
             .inner
             .web_sessions
