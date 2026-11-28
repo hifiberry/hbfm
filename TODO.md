@@ -16,7 +16,7 @@ backups kept 30 days). Things the code already expects of it:
   accepts GET, so a password can be in one).
 - Expired `auth_tokens` and unused `applications` rows need cleanup.
 
-Resume by writing plan 2 from the design's deferred sections.
+Plan written: `docs/plans/2026-11-28-hbfm-plan2.md` (9 tasks). Resume by executing it.
 
 ## Small follow-ups from the core review
 
