@@ -8,6 +8,7 @@ use super::{Call, MethodResult, Params};
 use crate::normalise::normalise;
 use crate::nowplaying::{NowPlayingEntry, DEFAULT_DURATION};
 use crate::scrobbles::{self, NewScrobble, Source, Verdict};
+use crate::users::{self, User};
 
 /// Longest now-playing duration honoured (24 h); beyond it the default applies.
 const MAX_DURATION_SECS: i64 = 86_400;
@@ -27,7 +28,7 @@ struct Entry {
 
 /// The value of `name` (single form) or `name[i]` (batch form), without
 /// NULs, trimmed.
-fn field(p: &Params, name: &str, idx: Option<usize>) -> Option<String> {
+pub(super) fn field(p: &Params, name: &str, idx: Option<usize>) -> Option<String> {
     let v = match idx {
         None => p.get(name),
         Some(i) => p.get(&format!("{name}[{i}]")),
@@ -141,7 +142,7 @@ fn scrobble_node(e: &Entry, verdict: Verdict) -> Node {
     entry_node("scrobble", &e.scrobble, Some(e.timestamp), code)
 }
 
-fn db_error(e: impl std::fmt::Display) -> ApiError {
+pub(super) fn db_error(e: impl std::fmt::Display) -> ApiError {
     tracing::warn!("database error in track.*: {e}");
     ApiError::new(8)
 }
@@ -270,4 +271,82 @@ pub async fn unlove(call: &Call<'_>) -> MethodResult {
         .await
         .map_err(db_error)?;
     Ok(Node::elem("lfm-empty", vec![]))
+}
+
+/// Percent-encode one URL path component.
+pub(super) fn url_component(s: &str) -> String {
+    form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+/// The user a getInfo call is about: `sk` first (invalid is error 9), then
+/// `username`, then `user` (unknown is error 6); none when none is given.
+pub(super) async fn info_user(call: &Call<'_>) -> Result<Option<User>, ApiError> {
+    let p = &call.params;
+    if let Some(sk) = p.get("sk") {
+        return session_user(call.state, sk).await.map(Some);
+    }
+    let name = ["username", "user"]
+        .into_iter()
+        .find_map(|n| p.get(n))
+        .map(|v| v.replace('\0', ""));
+    match name {
+        None => Ok(None),
+        Some(name) => users::by_username(&call.state.db, name.trim())
+            .await
+            .map(Some)
+            .ok_or_else(|| ApiError::with_message(6, "User not found")),
+    }
+}
+
+pub async fn get_info(call: &Call<'_>) -> MethodResult {
+    let missing = |what: &str| {
+        ApiError::with_message(
+            6,
+            format!("Invalid parameters - Your request is missing a required parameter: {what}"),
+        )
+    };
+    let get = |name| field(&call.params, name, None).filter(|v| !v.is_empty());
+    let artist = get("artist").ok_or_else(|| missing("artist"))?;
+    let track = get("track").ok_or_else(|| missing("track"))?;
+    let user = info_user(call).await?;
+    let (artist_norm, track_norm) = (normalise(&artist), normalise(&track));
+    let db = &call.state.db;
+    let (artist_name, track_name) = scrobbles::latest_track_names(db, &artist_norm, &track_norm)
+        .await
+        .map_err(db_error)?
+        .ok_or_else(|| ApiError::with_message(6, "Track not found"))?;
+    let counts =
+        scrobbles::track_counts(db, &artist_norm, &track_norm, user.as_ref().map(|u| u.id))
+            .await
+            .map_err(db_error)?;
+    let base = call.state.config.base_url.trim_end_matches('/');
+    let artist_url = format!("{base}/music/{}", url_component(&artist_name));
+    let mut nodes = vec![
+        Node::text("name", track_name.as_str()),
+        Node::text("mbid", ""),
+        Node::text(
+            "url",
+            format!("{artist_url}/_/{}", url_component(&track_name)),
+        ),
+        Node::text("duration", "0"),
+        Node::text("listeners", counts.listeners.to_string()),
+        Node::text("playcount", counts.playcount.to_string()),
+        Node::elem(
+            "artist",
+            vec![
+                Node::text("name", artist_name.as_str()),
+                Node::text("mbid", ""),
+                Node::text("url", artist_url.as_str()),
+            ],
+        ),
+        Node::elem("toptags", vec![]),
+    ];
+    if let (Some(u), Some(n)) = (&user, counts.user_playcount) {
+        let loved = scrobbles::is_loved(db, u.id, &artist_norm, &track_norm)
+            .await
+            .map_err(db_error)?;
+        nodes.push(Node::text("userplaycount", n.to_string()));
+        nodes.push(Node::text("userloved", if loved { "1" } else { "0" }));
+    }
+    Ok(Node::elem("track", nodes))
 }

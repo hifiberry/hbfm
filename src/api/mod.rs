@@ -1,3 +1,4 @@
+pub mod artist;
 pub mod auth;
 pub mod response;
 pub mod signature;
@@ -76,6 +77,8 @@ async fn dispatch(call: Call<'_>) -> MethodResult {
         "track.updatenowplaying" => track::update_now_playing(&call).await,
         "track.love" => track::love(&call).await,
         "track.unlove" => track::unlove(&call).await,
+        "track.getinfo" => track::get_info(&call).await,
+        "artist.getinfo" => artist::get_info(&call).await,
         _ => Err(ApiError::new(3)),
     }
 }

@@ -154,3 +154,88 @@ pub async fn is_loved(
     .fetch_one(db)
     .await?)
 }
+
+/// Listener and play counts across hbfm. Scrobbles of anonymised and
+/// deleted accounts keep counting; only the per-user figure is specific.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counts {
+    pub listeners: i64,
+    pub playcount: i64,
+    pub user_playcount: Option<i64>,
+}
+
+/// Counts for one track.
+pub async fn track_counts(
+    db: &PgPool,
+    artist_norm: &str,
+    track_norm: &str,
+    user: Option<i64>,
+) -> Result<Counts, sqlx::Error> {
+    let (listeners, playcount, mine): (i64, i64, i64) = sqlx::query_as(
+        "SELECT COUNT(DISTINCT user_id), COUNT(*),
+                COUNT(*) FILTER (WHERE user_id = $3)
+         FROM scrobbles WHERE artist_norm = $1 AND track_norm = $2",
+    )
+    .bind(artist_norm)
+    .bind(track_norm)
+    .bind(user)
+    .fetch_one(db)
+    .await?;
+    Ok(Counts {
+        listeners,
+        playcount,
+        user_playcount: user.map(|_| mine),
+    })
+}
+
+pub async fn artist_counts(
+    db: &PgPool,
+    artist_norm: &str,
+    user: Option<i64>,
+) -> Result<Counts, sqlx::Error> {
+    let (listeners, playcount, mine): (i64, i64, i64) = sqlx::query_as(
+        "SELECT COUNT(DISTINCT user_id), COUNT(*),
+                COUNT(*) FILTER (WHERE user_id = $2)
+         FROM scrobbles WHERE artist_norm = $1",
+    )
+    .bind(artist_norm)
+    .bind(user)
+    .fetch_one(db)
+    .await?;
+    Ok(Counts {
+        listeners,
+        playcount,
+        user_playcount: user.map(|_| mine),
+    })
+}
+
+/// Display names of a track as most recently scrobbled (artist, track).
+pub async fn latest_track_names(
+    db: &PgPool,
+    artist_norm: &str,
+    track_norm: &str,
+) -> Result<Option<(String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT artist, track FROM scrobbles
+         WHERE artist_norm = $1 AND track_norm = $2
+         ORDER BY played_at DESC, id DESC LIMIT 1",
+    )
+    .bind(artist_norm)
+    .bind(track_norm)
+    .fetch_optional(db)
+    .await
+}
+
+/// Display name of an artist as most recently scrobbled.
+pub async fn latest_artist_name(
+    db: &PgPool,
+    artist_norm: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT artist FROM scrobbles WHERE artist_norm = $1
+         ORDER BY played_at DESC, id DESC LIMIT 1",
+    )
+    .bind(artist_norm)
+    .fetch_optional(db)
+    .await
+}
