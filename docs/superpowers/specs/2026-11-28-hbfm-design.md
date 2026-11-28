@@ -269,7 +269,11 @@ policy should not claim more than this.
   period, announced by email.
 - A hifiberry.com password change cannot be seen from hbfm. API sessions
   keep working until revoked, as on Last.fm; the account page lists them so
-  the user can revoke them.
+  the user can revoke them. The page never shows a full session key: it
+  shows the first 8 characters and revokes by a separate numeric handle.
+- Web pages are sent with `X-Frame-Options: DENY`,
+  `Content-Security-Policy: frame-ancestors 'none'` and
+  `Cache-Control: no-store`.
 
 ### Caching
 

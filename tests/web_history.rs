@@ -272,14 +272,52 @@ async fn account_lists_devices(pool: PgPool) {
     assert!(r.body.contains("My Player"));
     assert!(r.body.contains("key-two-unnamed"));
     for k in [&named, &unnamed] {
-        assert!(
-            !r.body.contains(k.as_str())
-                || r.body.contains(&format!("/account/sessions/{k}/revoke"))
-        );
+        // Only the first 8 characters are shown; the full key never is.
+        assert!(!r.body.contains(k.as_str()), "{}", r.body);
         assert!(r.body.contains(&k[..8]));
+        let id = handle(&app, k).await;
+        assert!(
+            r.body
+                .contains(&format!("action=\"/account/sessions/{id}/revoke\"")),
+            "{}",
+            r.body
+        );
     }
-    // The key appears only inside the revoke action, never as display text.
-    assert_eq!(r.body.matches(named.as_str()).count(), 1);
+}
+
+/// The non-secret handle the account page uses for a session.
+async fn handle(app: &TestApp, sk: &str) -> i64 {
+    sqlx::query_scalar("SELECT id FROM api_sessions WHERE session_key = $1")
+        .bind(sk)
+        .fetch_one(&app.db)
+        .await
+        .unwrap()
+}
+
+async fn revoke(app: &TestApp, cookie: &str, id: &str) -> TestResponse {
+    app.post_form_with(
+        &format!("/account/sessions/{id}/revoke"),
+        &[("cookie", cookie)],
+        &[],
+    )
+    .await
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn revoke_by_full_key_or_unknown_handle_is_404(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let (uid, cookie) = user_with_cookie(&app, 1, "alice").await;
+    let sk = api_session(&app, uid, Some("P"), "k1").await;
+    let id = handle(&app, &sk).await;
+    for bad in [sk.clone(), (id + 1000).to_string(), "x".into()] {
+        let r = revoke(&app, &cookie, &bad).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{bad}");
+    }
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM api_sessions")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
 }
 
 #[sqlx::test(migrator = "hbfm::MIGRATOR")]
@@ -287,13 +325,8 @@ async fn revoke_own_session(pool: PgPool) {
     let app = TestApp::new(pool);
     let (uid, cookie) = user_with_cookie(&app, 1, "alice").await;
     let sk = api_session(&app, uid, Some("P"), "k1").await;
-    let r = app
-        .post_form_with(
-            &format!("/account/sessions/{sk}/revoke"),
-            &[("cookie", &cookie)],
-            &[],
-        )
-        .await;
+    let id = handle(&app, &sk).await;
+    let r = revoke(&app, &cookie, &id.to_string()).await;
     assert_eq!(r.status, StatusCode::SEE_OTHER);
     assert_eq!(r.headers.get("location").unwrap(), "/account");
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM api_sessions")
@@ -309,13 +342,8 @@ async fn revoke_other_users_session_is_404(pool: PgPool) {
     let (_, cookie_a) = user_with_cookie(&app, 1, "alice").await;
     let (b, _) = user_with_cookie(&app, 2, "bob").await;
     let sk = api_session(&app, b, Some("P"), "k1").await;
-    let r = app
-        .post_form_with(
-            &format!("/account/sessions/{sk}/revoke"),
-            &[("cookie", &cookie_a)],
-            &[],
-        )
-        .await;
+    let id = handle(&app, &sk).await;
+    let r = revoke(&app, &cookie_a, &id.to_string()).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM api_sessions")
         .fetch_one(&app.db)
@@ -337,9 +365,10 @@ async fn foreign_origin_posts_are_403(pool: PgPool) {
         )
         .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let id = handle(&app, &sk).await;
     let r = app
         .post_form_with(
-            &format!("/account/sessions/{sk}/revoke"),
+            &format!("/account/sessions/{id}/revoke"),
             &[("cookie", &cookie), FOREIGN],
             &[],
         )
@@ -482,4 +511,79 @@ async fn session_lookup_database_error_is_503_not_logged_out(pool: PgPool) {
         assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{uri}");
         assert!(r.body.contains("try again later"), "{}", r.body);
     }
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn web_pages_refuse_framing_and_caching(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let (_, cookie) = user_with_cookie(&app, 1, "alice").await;
+    let a = hbfm::apps::resolve(&app.db, &hbfm::cache::Caches::default(), "k")
+        .await
+        .unwrap();
+    let token = "0123456789abcdef0123456789abcdef";
+    sqlx::query("INSERT INTO auth_tokens (token, application_id, created_at) VALUES ($1, $2, $3)")
+        .bind(token)
+        .bind(a.id)
+        .bind(app.clock.now())
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let approval = format!("/api/auth/?api_key=k&token={token}");
+    let header =
+        |r: &TestResponse, name: &str| r.headers.get(name).map(|v| v.to_str().unwrap().to_string());
+    for (uri, with_cookie) in [
+        ("/login", false),
+        ("/", false),
+        ("/", true),
+        ("/account", true),
+        (approval.as_str(), true),
+    ] {
+        let r = if with_cookie {
+            page(&app, &cookie, uri).await
+        } else {
+            app.get(uri).await
+        };
+        assert_eq!(
+            header(&r, "x-frame-options").as_deref(),
+            Some("DENY"),
+            "{uri}"
+        );
+        assert_eq!(
+            header(&r, "content-security-policy").as_deref(),
+            Some("frame-ancestors 'none'"),
+            "{uri}"
+        );
+        if with_cookie {
+            assert_eq!(r.status, StatusCode::OK, "{uri}");
+            assert_eq!(
+                header(&r, "cache-control").as_deref(),
+                Some("no-store"),
+                "{uri}"
+            );
+        }
+    }
+    // A logged-in POST answer is not cached either.
+    let r = rename(&app, &cookie, "alicia").await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(header(&r, "cache-control").as_deref(), Some("no-store"));
+    // The API is not a web page.
+    let r = app
+        .get("/2.0/?method=auth.getToken&api_key=k&format=json")
+        .await;
+    assert!(header(&r, "x-frame-options").is_none());
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn logged_out_post_redirects_to_plain_login(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let r = app
+        .post_form("/account/username", &[("username", "x")])
+        .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    // Coming back to a POST-only path after login would be a 405.
+    let to = r.headers.get("location").unwrap().to_str().unwrap();
+    assert!(to == "/login" || to == "/login?next=%2F", "{to}");
+    // A GET still comes back to where it was.
+    let r = app.get("/account").await;
+    assert_eq!(r.headers.get("location").unwrap(), "/login?next=%2Faccount");
 }

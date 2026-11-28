@@ -2,7 +2,7 @@
 
 use axum::{
     extract::FromRequestParts,
-    http::{header, request::Parts, HeaderMap, StatusCode},
+    http::{header, request::Parts, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Redirect, Response},
 };
 use chrono::{DateTime, Duration, Utc};
@@ -140,6 +140,11 @@ impl FromRequestParts<AppState> for CurrentUser {
                 tracing::error!("database error looking up a web session: {e}");
                 return Err(super::pages::unavailable());
             }
+        }
+        // Only a GET can be repeated after login; coming back to a POST-only
+        // path would be a 405, so a POST starts over at the history page.
+        if parts.method != Method::GET && parts.method != Method::HEAD {
+            return Err(Redirect::to("/login").into_response());
         }
         let original = parts
             .uri

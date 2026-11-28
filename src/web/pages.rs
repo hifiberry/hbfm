@@ -385,8 +385,8 @@ pub async fn history(
 }
 
 struct DeviceView {
+    id: i64,
     name: String,
-    key: String,
     key_start: String,
     created: String,
     last_used: Option<String>,
@@ -401,7 +401,7 @@ struct AccountPage<'a> {
     devices: Vec<DeviceView>,
 }
 
-type DeviceRow = (String, String, DateTime<Utc>, Option<DateTime<Utc>>);
+type DeviceRow = (i64, String, String, DateTime<Utc>, Option<DateTime<Utc>>);
 
 async fn account_page(
     state: &AppState,
@@ -412,11 +412,11 @@ async fn account_page(
     error: Option<&str>,
 ) -> Response {
     let rows: Result<Vec<DeviceRow>, _> = sqlx::query_as(
-        "SELECT s.session_key, COALESCE(NULLIF(trim(a.name), ''), a.api_key),
+        "SELECT s.id, left(s.session_key, 8), COALESCE(NULLIF(trim(a.name), ''), a.api_key),
                 s.created_at, s.last_used_at
          FROM api_sessions s JOIN applications a ON a.id = s.application_id
          WHERE s.user_id = $1
-         ORDER BY s.created_at DESC, s.session_key",
+         ORDER BY s.created_at DESC, s.id",
     )
     .bind(user_id)
     .fetch_all(&state.db)
@@ -433,9 +433,9 @@ async fn account_page(
     };
     let devices = rows
         .into_iter()
-        .map(|(key, name, created, last)| DeviceView {
-            key_start: key.chars().take(8).collect(),
-            key,
+        .map(|(id, key_start, name, created, last)| DeviceView {
+            id,
+            key_start,
             name,
             created: fmt_time(created),
             last_used: last.map(fmt_time),
@@ -520,25 +520,28 @@ pub async fn revoke_session(
     State(state): State<AppState>,
     _origin: session::SameOrigin,
     CurrentUser(user): CurrentUser,
-    Path(key): Path<String>,
+    Path(id): Path<String>,
 ) -> Response {
-    let deleted = sqlx::query("DELETE FROM api_sessions WHERE session_key = $1 AND user_id = $2")
-        .bind(&key)
-        .bind(user.id)
-        .execute(&state.db)
-        .await;
+    let not_found = || error_page(StatusCode::NOT_FOUND, "No such connected device.");
+    let Ok(id) = id.parse::<i64>() else {
+        return not_found();
+    };
+    let deleted: Result<Option<String>, _> = sqlx::query_scalar(
+        "DELETE FROM api_sessions WHERE id = $1 AND user_id = $2 RETURNING session_key",
+    )
+    .bind(id)
+    .bind(user.id)
+    .fetch_optional(&state.db)
+    .await;
     match deleted {
-        Ok(r) if r.rows_affected() == 1 => {
+        Ok(Some(key)) => {
             state.caches.forget_api_session(&key).await;
             Redirect::to("/account").into_response()
         }
-        Ok(_) => error_page(StatusCode::NOT_FOUND, "No such connected device."),
+        Ok(None) => not_found(),
         Err(e) => {
             tracing::warn!("could not revoke session: {e}");
-            error_page(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Something went wrong on our side, try again later.",
-            )
+            unavailable()
         }
     }
 }

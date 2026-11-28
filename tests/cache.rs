@@ -78,9 +78,14 @@ async fn revoked_session_fails_immediately(pool: PgPool) {
     let v = call(&app, "k1", &love).await;
     assert!(v.get("error").is_none(), "{v}");
     let c = cookie(&app, u.id).await;
+    let id: i64 = sqlx::query_scalar("SELECT id FROM api_sessions WHERE session_key = $1")
+        .bind(&sk)
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
     let r = app
         .post_form_with(
-            &format!("/account/sessions/{sk}/revoke"),
+            &format!("/account/sessions/{id}/revoke"),
             &[("cookie", &c)],
             &[],
         )

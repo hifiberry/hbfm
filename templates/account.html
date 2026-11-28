@@ -28,7 +28,7 @@
     <td>{{ d.name }} <span class="muted">{{ d.key_start }}&hellip;</span></td>
     <td>{{ d.created }}</td>
     <td>{% if let Some(l) = d.last_used %}{{ l }}{% else %}never{% endif %}</td>
-    <td><form method="post" action="/account/sessions/{{ d.key }}/revoke"><button type="submit">Revoke</button></form></td>
+    <td><form method="post" action="/account/sessions/{{ d.id }}/revoke"><button type="submit">Revoke</button></form></td>
   </tr>
 {% endfor %}
 </table>
