@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Allow access - hbfm{% endblock %}
+{% block content %}
+<h1>Allow access</h1>
+<p>Allow {{ app_name }} to scrobble to your hbfm account {{ username }}?</p>
+<form method="post" action="/api/auth/approve">
+  <input type="hidden" name="token" value="{{ token }}">
+  <button type="submit">Allow</button>
+</form>
+{% endblock %}

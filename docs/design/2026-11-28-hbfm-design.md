@@ -130,6 +130,8 @@ instances is not a first-version requirement.
   account created with the default username, as at a first website login.
 - **API session keys** do not expire (Last.fm behaviour, which clients rely
   on); the user can see and revoke them on the website ("connected devices").
+  A key is valid only with the `api_key` it was issued to; under any other
+  key it is error 9, as on Last.fm.
 - **The user name** returned to clients and shown on the site is a per-user
   hbfm username, chosen at first login (defaulting to the WordPress login
   name, made unique). It is not the email address.
@@ -188,10 +190,16 @@ Self-service application registration is not in the first version.
 ### Metadata (`track.getInfo`, `artist.getInfo`)
 
 Answered from hbfm's own data: name, the user's playcount and `userloved`
-when a user or session is given, and the global playcount and listener count
-across hbfm. Fields hbfm has no data for (bio, images, tags, similar) are
+when a valid session is given, and the global playcount and listener count
+across hbfm. A `username`/`user` parameter is honoured only when it names the
+session's own user; without a session, or naming someone else, the
+user-specific fields are left out (one user's listening is never shown to
+another). Fields hbfm has no data for (bio, images, tags, similar) are
 returned empty in the shape Last.fm uses, so clients parse them. An unknown
-artist/track returns Last.fm error 6 ("not found"). audiocontrol keeps using
+artist/track returns Last.fm error 6 ("not found"), except that a track the
+session's user loved but nobody has scrobbled yet is answered from that love
+(counts 0, `userloved` 1), so a client's favourite check works before the
+first scrobble. audiocontrol keeps using
 its other metadata sources for artist details.
 
 ### Import from Last.fm
@@ -261,7 +269,11 @@ policy should not claim more than this.
   period, announced by email.
 - A hifiberry.com password change cannot be seen from hbfm. API sessions
   keep working until revoked, as on Last.fm; the account page lists them so
-  the user can revoke them.
+  the user can revoke them. The page never shows a full session key: it
+  shows the first 8 characters and revokes by a separate numeric handle.
+- Web pages are sent with `X-Frame-Options: DENY`,
+  `Content-Security-Policy: frame-ancestors 'none'` and
+  `Cache-Control: no-store`.
 
 ### Caching
 
