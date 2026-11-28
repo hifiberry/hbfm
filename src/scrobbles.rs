@@ -99,3 +99,58 @@ pub async fn store(
     let mut conn = db.acquire().await?;
     store_in(&mut conn, user_id, app_id, source, s).await
 }
+
+/// Mark a track as loved (keyed on the normalised names). Loving again
+/// keeps the single row and refreshes `loved_at` and the display names.
+pub async fn love(
+    db: &PgPool,
+    user_id: i64,
+    artist: &str,
+    track: &str,
+    now: DateTime<Utc>,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO loves (user_id, artist_norm, track_norm, artist, track, loved_at)
+         VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (user_id, artist_norm, track_norm)
+         DO UPDATE SET artist = EXCLUDED.artist, track = EXCLUDED.track,
+                       loved_at = EXCLUDED.loved_at",
+    )
+    .bind(user_id)
+    .bind(normalise(artist))
+    .bind(normalise(track))
+    .bind(artist)
+    .bind(track)
+    .bind(now)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Remove a love; a track that is not loved is not an error.
+pub async fn unlove(db: &PgPool, user_id: i64, artist: &str, track: &str) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM loves WHERE user_id = $1 AND artist_norm = $2 AND track_norm = $3")
+        .bind(user_id)
+        .bind(normalise(artist))
+        .bind(normalise(track))
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn is_loved(
+    db: &PgPool,
+    user_id: i64,
+    artist: &str,
+    track: &str,
+) -> anyhow::Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM loves
+                        WHERE user_id = $1 AND artist_norm = $2 AND track_norm = $3)",
+    )
+    .bind(user_id)
+    .bind(normalise(artist))
+    .bind(normalise(track))
+    .fetch_one(db)
+    .await?)
+}

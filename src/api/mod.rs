@@ -73,6 +73,9 @@ async fn dispatch(call: Call<'_>) -> MethodResult {
         "auth.getsession" => auth::get_session(&call).await,
         "auth.getmobilesession" => auth::get_mobile_session(&call).await,
         "track.scrobble" => track::scrobble(&call).await,
+        "track.updatenowplaying" => track::update_now_playing(&call).await,
+        "track.love" => track::love(&call).await,
+        "track.unlove" => track::unlove(&call).await,
         _ => Err(ApiError::new(3)),
     }
 }

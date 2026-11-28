@@ -69,11 +69,11 @@ async fn registered_key_rejects_bad_signature(pool: PgPool) {
         .await;
     assert_eq!(code_of_xml(&r.body), Some(13), "{}", r.body);
 
-    // A correct signature passes the check (and fails later: unimplemented, 3).
+    // A correct signature passes the check (and fails later: no session key, 9).
     let q = format!("method=track.love&api_key={key}");
     let sig = sign(&Params::from_request(&q, None), &secret);
     let r = app.get(&format!("/2.0/?{q}&api_sig={sig}")).await;
-    assert_eq!(code_of_xml(&r.body), Some(3), "{}", r.body);
+    assert_eq!(code_of_xml(&r.body), Some(9), "{}", r.body);
 }
 
 #[sqlx::test(migrator = "hbfm::MIGRATOR")]
@@ -81,11 +81,11 @@ async fn unregistered_key_needs_sig_present_but_unverified(pool: PgPool) {
     let app = TestApp::new(pool);
     let r = app.get("/2.0/?method=track.love&api_key=free").await;
     assert_eq!(code_of_xml(&r.body), Some(13), "{}", r.body);
-    // Past the signature check; track.love is not implemented yet, so 3.
+    // Past the signature check; no session key, so 9.
     let r = app
         .get("/2.0/?method=track.love&api_key=free&api_sig=anything")
         .await;
-    assert_eq!(code_of_xml(&r.body), Some(3), "{}", r.body);
+    assert_eq!(code_of_xml(&r.body), Some(9), "{}", r.body);
 }
 
 #[sqlx::test(migrator = "hbfm::MIGRATOR")]

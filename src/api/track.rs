@@ -1,10 +1,12 @@
 //! `track.*` methods.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 
 use super::auth::session_user;
 use super::response::{ApiError, Node};
 use super::{Call, MethodResult, Params};
+use crate::normalise::normalise;
+use crate::nowplaying::{NowPlayingEntry, DEFAULT_DURATION};
 use crate::scrobbles::{self, NewScrobble, Source, Verdict};
 
 /// Most scrobbles accepted in one request.
@@ -112,28 +114,32 @@ fn ignored_message(code: u8) -> &'static str {
     }
 }
 
+/// The text nodes shared by a scrobble entry and a now-playing reply; a
+/// scrobble also carries its `timestamp`.
+fn entry_node(name: &str, s: &NewScrobble, timestamp: Option<i64>, code: u8) -> Node {
+    let mut nodes = vec![
+        Node::text("track", s.track.as_str()).attr("corrected", "0"),
+        Node::text("artist", s.artist.as_str()).attr("corrected", "0"),
+        Node::text("album", s.album.as_deref().unwrap_or("")).attr("corrected", "0"),
+        Node::text("albumArtist", s.album_artist.as_deref().unwrap_or("")).attr("corrected", "0"),
+    ];
+    if let Some(t) = timestamp {
+        nodes.push(Node::text("timestamp", t.to_string()));
+    }
+    nodes.push(Node::text("ignoredMessage", ignored_message(code)).attr("code", code.to_string()));
+    Node::elem(name, nodes)
+}
+
 fn scrobble_node(e: &Entry, verdict: Verdict) -> Node {
-    let s = &e.scrobble;
     let code = match verdict {
         Verdict::Accept => 0,
         Verdict::Ignore(c) => c,
     };
-    Node::elem(
-        "scrobble",
-        vec![
-            Node::text("track", s.track.as_str()).attr("corrected", "0"),
-            Node::text("artist", s.artist.as_str()).attr("corrected", "0"),
-            Node::text("album", s.album.as_deref().unwrap_or("")).attr("corrected", "0"),
-            Node::text("albumArtist", s.album_artist.as_deref().unwrap_or(""))
-                .attr("corrected", "0"),
-            Node::text("timestamp", e.timestamp.to_string()),
-            Node::text("ignoredMessage", ignored_message(code)).attr("code", code.to_string()),
-        ],
-    )
+    entry_node("scrobble", &e.scrobble, Some(e.timestamp), code)
 }
 
 fn db_error(e: impl std::fmt::Display) -> ApiError {
-    tracing::warn!("database error in track.scrobble: {e}");
+    tracing::warn!("database error in track.*: {e}");
     ApiError::new(8)
 }
 
@@ -169,7 +175,94 @@ pub async fn scrobble(call: &Call<'_>) -> MethodResult {
     }
     tx.commit().await.map_err(db_error)?;
 
+    // A scrobble of what the user is playing ends the now-playing state.
+    if let Some(np) = call.state.now_playing.get(user.id, now).await {
+        let (artist, track) = (normalise(&np.artist), normalise(&np.track));
+        let played = entries.iter().any(|e| {
+            scrobbles::validate(&e.scrobble, now, Source::Api) == Verdict::Accept
+                && normalise(&e.scrobble.artist) == artist
+                && normalise(&e.scrobble.track) == track
+        });
+        if played {
+            call.state.now_playing.clear(user.id).await;
+        }
+    }
+
     Ok(Node::elem("scrobbles", nodes)
         .attr("accepted", accepted.to_string())
         .attr("ignored", ignored.to_string()))
+}
+
+/// `artist` and `track` of a single-form call; both must be non-empty.
+fn artist_and_track(p: &Params) -> Result<(String, String), ApiError> {
+    let get = |name| field(p, name, None).filter(|v| !v.is_empty());
+    match (get("artist"), get("track")) {
+        (Some(a), Some(t)) => Ok((a, t)),
+        _ => Err(invalid("artist and track are required")),
+    }
+}
+
+pub async fn update_now_playing(call: &Call<'_>) -> MethodResult {
+    let sk = call.params.get("sk").unwrap_or("");
+    let user = session_user(call.state, sk).await?;
+    let p = &call.params;
+    let (artist, track) = artist_and_track(p)?;
+    let non_empty = |name| field(p, name, None).filter(|v| !v.is_empty());
+    let now = call.state.clock.now();
+    let duration = non_empty("duration")
+        .and_then(|d| d.parse::<i64>().ok())
+        .filter(|d| *d > 0)
+        .and_then(Duration::try_seconds)
+        .unwrap_or(DEFAULT_DURATION);
+    let shown = NewScrobble {
+        played_at: now,
+        artist,
+        track,
+        album: non_empty("album"),
+        album_artist: non_empty("albumArtist"),
+        track_number: None,
+        duration_secs: None,
+        mbid: None,
+        chosen_by_user: true,
+    };
+    call.state
+        .now_playing
+        .set(
+            user.id,
+            NowPlayingEntry {
+                artist: shown.artist.clone(),
+                track: shown.track.clone(),
+                album: shown.album.clone(),
+                started: now,
+                expires: now + duration,
+            },
+        )
+        .await;
+    Ok(entry_node("nowplaying", &shown, None, 0))
+}
+
+pub async fn love(call: &Call<'_>) -> MethodResult {
+    let sk = call.params.get("sk").unwrap_or("");
+    let user = session_user(call.state, sk).await?;
+    let (artist, track) = artist_and_track(&call.params)?;
+    scrobbles::love(
+        &call.state.db,
+        user.id,
+        &artist,
+        &track,
+        call.state.clock.now(),
+    )
+    .await
+    .map_err(db_error)?;
+    Ok(Node::elem("lfm-empty", vec![]))
+}
+
+pub async fn unlove(call: &Call<'_>) -> MethodResult {
+    let sk = call.params.get("sk").unwrap_or("");
+    let user = session_user(call.state, sk).await?;
+    let (artist, track) = artist_and_track(&call.params)?;
+    scrobbles::unlove(&call.state.db, user.id, &artist, &track)
+        .await
+        .map_err(db_error)?;
+    Ok(Node::elem("lfm-empty", vec![]))
 }

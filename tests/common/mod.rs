@@ -89,6 +89,7 @@ pub struct TestApp {
     pub db: PgPool,
     pub clock: Arc<ManualClock>,
     pub login: Arc<FakeLogin>,
+    pub now_playing: NowPlaying,
 }
 
 pub fn test_config() -> Config {
@@ -109,19 +110,21 @@ impl TestApp {
             Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap(),
         ));
         let login = Arc::new(FakeLogin::default());
+        let now_playing = NowPlaying::default();
         let state = AppState {
             db: pool.clone(),
             config: Arc::new(test_config()),
             clock: clock.clone(),
             login: login.clone(),
             caches: Caches::default(),
-            now_playing: NowPlaying::default(),
+            now_playing: now_playing.clone(),
         };
         TestApp {
             router: hbfm::router(state),
             db: pool,
             clock,
             login,
+            now_playing,
         }
     }
 

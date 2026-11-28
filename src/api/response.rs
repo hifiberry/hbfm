@@ -178,7 +178,15 @@ fn build(status: StatusCode, content_type: &'static str, body: String) -> Respon
 
 /// Render a successful response (HTTP 200).
 pub fn render(root: &Node, fmt: Format) -> Response {
+    // `lfm-empty` stands for a success with no payload: `{}` / `<lfm status="ok"></lfm>`.
+    let empty = matches!(root, Node::Elem { name, .. } if name == "lfm-empty");
     match fmt {
+        Format::Json if empty => build(StatusCode::OK, "application/json", "{}".into()),
+        Format::Xml if empty => build(
+            StatusCode::OK,
+            "text/xml; charset=utf-8",
+            format!("{XML_HEAD}<lfm status=\"ok\"></lfm>"),
+        ),
         Format::Json => {
             let mut m = Map::new();
             m.insert(root.name().to_string(), root.to_json());
@@ -330,6 +338,22 @@ mod tests {
         assert!(
             b.contains("<name k=\"xy\">abcdefgh\ti\nj\rk\u{10000}</name>"),
             "{b:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn lfm_empty_renders_empty_json_object() {
+        assert_eq!(
+            body(render(&Node::elem("lfm-empty", vec![]), Format::Json)).await,
+            "{}"
+        );
+    }
+
+    #[tokio::test]
+    async fn lfm_empty_renders_empty_lfm_in_xml() {
+        assert_eq!(
+            body(render(&Node::elem("lfm-empty", vec![]), Format::Xml)).await,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<lfm status=\"ok\"></lfm>"
         );
     }
 
