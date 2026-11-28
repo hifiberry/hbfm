@@ -72,6 +72,7 @@ fn state_of(app: &TestApp) -> hbfm::AppState {
         caches: hbfm::cache::Caches::default(),
         now_playing: hbfm::nowplaying::NowPlaying::default(),
         limits: Default::default(),
+        lastfm: None,
     }
 }
 

@@ -5,6 +5,7 @@ use sqlx::PgPool;
 
 use crate::cache::Caches;
 use crate::config::Config;
+use crate::lastfm::LastfmSource;
 use crate::login::LoginProvider;
 use crate::nowplaying::NowPlaying;
 use crate::ratelimit::Limits;
@@ -30,4 +31,6 @@ pub struct AppState {
     pub caches: Caches,
     pub now_playing: NowPlaying,
     pub limits: Limits,
+    /// Last.fm, for imports; `None` when no API key is configured.
+    pub lastfm: Option<Arc<dyn LastfmSource>>,
 }

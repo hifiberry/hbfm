@@ -2,7 +2,7 @@
 
 pub mod acr_types;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use std::net::SocketAddr;
@@ -17,6 +17,7 @@ use axum::{
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use hbfm::{
     cache::Caches,
+    lastfm::{LastfmError, LastfmSource, LovedPage, RecentPage, RemotePlay},
     login::{LoginError, LoginProvider, ProviderUser},
     nowplaying::NowPlaying,
     ratelimit::Limits,
@@ -91,6 +92,139 @@ impl LoginProvider for FakeLogin {
     }
 }
 
+/// Scripted Last.fm. History is kept newest first, as Last.fm pages it;
+/// plays newer than the request's `until_uts` are invisible. Errors queued
+/// with `fail_next` are returned by the next calls, one per call.
+#[derive(Default)]
+pub struct FakeLastfm {
+    plays: Mutex<Vec<RemotePlay>>,
+    loved: Mutex<Vec<(String, String, DateTime<Utc>)>>,
+    errors: Mutex<VecDeque<LastfmError>>,
+    calls: Mutex<Vec<String>>,
+    pause: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
+}
+
+pub const FAKE_PAGE: usize = 200;
+
+impl FakeLastfm {
+    /// Replace the history; `plays` is newest first.
+    pub fn set_plays(&self, plays: Vec<RemotePlay>) {
+        *self.plays.lock().unwrap() = plays;
+    }
+
+    /// Add plays at the newest end; `plays` is newest first.
+    pub fn add_newest(&self, plays: Vec<RemotePlay>) {
+        let mut all = self.plays.lock().unwrap();
+        let older = std::mem::take(&mut *all);
+        *all = plays;
+        all.extend(older);
+    }
+
+    /// Loved tracks, newest first.
+    pub fn set_loved(&self, loved: Vec<(String, String, DateTime<Utc>)>) {
+        *self.loved.lock().unwrap() = loved;
+    }
+
+    pub fn fail_next(&self, e: LastfmError) {
+        self.errors.lock().unwrap().push_back(e);
+    }
+
+    /// Every call so far, as "recent:<page>" or "loved:<page>".
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    /// Make the next call stop until released: the first receiver fires
+    /// once the call is waiting, the sender lets it go on.
+    pub fn pause_next(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+        *self.pause.lock().unwrap() = Some((reached_tx, resume_rx));
+        (reached_rx, resume_tx)
+    }
+
+    async fn record(&self, call: String) -> Result<(), LastfmError> {
+        let pause = self.pause.lock().unwrap().take();
+        if let Some((reached, resume)) = pause {
+            let _ = reached.send(());
+            let _ = resume.await;
+        }
+        self.calls.lock().unwrap().push(call);
+        match self.errors.lock().unwrap().pop_front() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+}
+
+fn paged<T: Clone>(all: &[T], page: i32) -> (i32, Vec<T>) {
+    let total = all.len().div_ceil(FAKE_PAGE) as i32;
+    let start = (page.max(1) as usize - 1) * FAKE_PAGE;
+    let items = all.iter().skip(start).take(FAKE_PAGE).cloned().collect();
+    (total, items)
+}
+
+#[async_trait]
+impl LastfmSource for FakeLastfm {
+    async fn recent(
+        &self,
+        _user: &str,
+        page: i32,
+        until_uts: i64,
+    ) -> Result<RecentPage, LastfmError> {
+        self.record(format!("recent:{page}")).await?;
+        let visible: Vec<RemotePlay> = self
+            .plays
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.played_at.timestamp() <= until_uts)
+            .cloned()
+            .collect();
+        let (total_pages, plays) = paged(&visible, page);
+        Ok(RecentPage {
+            page,
+            total_pages,
+            plays,
+        })
+    }
+
+    async fn loved(&self, _user: &str, page: i32) -> Result<LovedPage, LastfmError> {
+        self.record(format!("loved:{page}")).await?;
+        let all = self.loved.lock().unwrap().clone();
+        let (total_pages, loved) = paged(&all, page);
+        Ok(LovedPage {
+            page,
+            total_pages,
+            loved,
+        })
+    }
+}
+
+/// `n` distinct plays, newest first, the newest at `newest` and one minute
+/// apart; names are "Artist <prefix><i>" / "Track <prefix><i>".
+pub fn remote_plays(n: usize, newest: DateTime<Utc>, prefix: &str) -> Vec<RemotePlay> {
+    (0..n)
+        .map(|i| RemotePlay {
+            played_at: newest - Duration::minutes(i as i64),
+            artist: format!("Artist {prefix}{i}"),
+            track: format!("Track {prefix}{i}"),
+            album: None,
+            mbid: None,
+        })
+        .collect()
+}
+
 pub struct TestResponse {
     pub status: StatusCode,
     pub headers: HeaderMap,
@@ -104,6 +238,9 @@ pub struct TestApp {
     pub login: Arc<FakeLogin>,
     pub now_playing: NowPlaying,
     pub caches: Caches,
+    pub lastfm: Arc<FakeLastfm>,
+    /// The state the router was built with.
+    pub state: AppState,
     /// Peer address stamped on each request as `ConnectInfo`.
     pub peer: Mutex<Option<SocketAddr>>,
 }
@@ -150,6 +287,7 @@ impl TestApp {
         let login = Arc::new(FakeLogin::default());
         let now_playing = NowPlaying::default();
         let caches = Caches::default();
+        let lastfm = Arc::new(FakeLastfm::default());
         let state = AppState {
             db: pool.clone(),
             config: Arc::new(config),
@@ -158,9 +296,12 @@ impl TestApp {
             caches: caches.clone(),
             now_playing: now_playing.clone(),
             limits,
+            lastfm: Some(lastfm.clone()),
         };
         TestApp {
-            router: hbfm::router(state),
+            router: hbfm::router(state.clone()),
+            lastfm,
+            state,
             db: pool,
             clock,
             login,

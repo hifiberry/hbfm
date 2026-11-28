@@ -55,6 +55,7 @@ fn state(app: &TestApp) -> hbfm::AppState {
         caches: app.caches.clone(),
         now_playing: app.now_playing.clone(),
         limits: Default::default(),
+        lastfm: None,
     }
 }
 

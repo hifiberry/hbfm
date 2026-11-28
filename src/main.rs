@@ -68,6 +68,9 @@ async fn serve() -> anyhow::Result<()> {
         config.login_secret_header.clone(),
         config.login_secret.clone(),
     );
+    let lastfm = config.lastfm_api_key.clone().map(|key| {
+        Arc::new(hbfm::lastfm::HttpLastfm::new(key, None)) as Arc<dyn hbfm::lastfm::LastfmSource>
+    });
     let state = AppState {
         db,
         config: Arc::new(config),
@@ -76,7 +79,15 @@ async fn serve() -> anyhow::Result<()> {
         caches: Caches::default(),
         now_playing: NowPlaying::default(),
         limits: Default::default(),
+        lastfm,
     };
+    // Cancelled on shutdown once graceful shutdown is wired up.
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    if state.lastfm.is_some() {
+        tokio::spawn(hbfm::import::run(state.clone(), shutdown.clone()));
+    } else {
+        tracing::info!("HBFM_LASTFM_API_KEY is not set; importing from Last.fm is disabled");
+    }
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!("listening on {}", listener.local_addr()?);
     axum::serve(

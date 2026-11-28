@@ -29,6 +29,7 @@ askama = "0.16.1"
 unicode-normalization = "0.1.26"
 moka = { version = "0.12.16", features = ["future"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+tokio-util = "0.7.20"
 
 [dev-dependencies]
 http-body-util = "0.1.5"
