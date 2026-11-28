@@ -34,6 +34,9 @@ async fn privacy_mentions_anonymisation_and_backups(pool: PgPool) {
         "download",
         "HiFiBerry support",
         "Last.fm",
+        "your Last.fm username",
+        "email you if your hifiberry.com account is deleted",
+        "your plays and loved tracks",
     ] {
         assert!(body.contains(needle), "missing {needle:?}");
     }
