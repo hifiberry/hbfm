@@ -35,4 +35,11 @@
 {% endfor %}
 </table>
 {% endif %}
+<h2>Delete account</h2>
+<p>Deleting your account removes your name, email and connected devices. Your plays stay, without anything that links them to you. Download an export first if you want a copy.</p>
+<form method="post" action="/account/delete">
+  <label for="confirm">Type your username ({{ username }}) to confirm</label>
+  <input type="text" id="confirm" name="confirm" autocomplete="off">
+  <button type="submit">Delete my account</button>
+</form>
 {% endblock %}

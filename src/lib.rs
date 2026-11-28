@@ -1,3 +1,4 @@
+pub mod anonymise;
 pub mod api;
 pub mod apps;
 pub mod cache;

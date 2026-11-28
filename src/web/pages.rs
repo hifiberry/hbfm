@@ -37,6 +37,10 @@ struct ApprovePage<'a> {
 struct ApprovedPage;
 
 #[derive(Template)]
+#[template(path = "deleted.html")]
+struct DeletedPage;
+
+#[derive(Template)]
 #[template(path = "error.html")]
 struct ErrorPage<'a> {
     message: &'a str,
@@ -532,6 +536,40 @@ pub async fn change_username(
             .await
         }
     }
+}
+
+#[derive(Deserialize)]
+pub struct DeleteForm {
+    #[serde(default)]
+    confirm: String,
+}
+
+pub async fn delete_account(
+    State(state): State<AppState>,
+    _origin: session::SameOrigin,
+    CurrentUser(user): CurrentUser,
+    Form(form): Form<DeleteForm>,
+) -> Response {
+    if form.confirm.trim() != user.username {
+        return account_page(
+            &state,
+            StatusCode::BAD_REQUEST,
+            &user.username,
+            user.id,
+            None,
+            Some("Type your username to confirm."),
+        )
+        .await;
+    }
+    if let Err(e) = crate::anonymise::anonymise(&state, user.id).await {
+        tracing::error!("could not delete an account: {e}");
+        return unavailable();
+    }
+    (
+        [(header::SET_COOKIE, session::clear_cookie(&state.config))],
+        render(StatusCode::OK, DeletedPage),
+    )
+        .into_response()
 }
 
 pub async fn revoke_session(
