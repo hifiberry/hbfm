@@ -14,8 +14,11 @@ the service goes live:
 - **Host:** an EU server, a TLS reverse proxy that appends X-Forwarded-For
   and logs no query strings, and a daily cron for `deploy/backup.sh`. Steps
   are in `deploy/README.md`.
-- **audiocontrol:** register its key (`hbfm app add audiocontrol`) and add
-  the API root and auth-page settings in hifiberry/acr.
+- **audiocontrol:** the server setting (`api_root`, `auth_url` in
+  services.lastfm) is in hifiberry/acr#57, awaiting review and merge. Still
+  open: register its key (`hbfm app add audiocontrol`), put that key in the
+  `action_plugins` lastfm entry or the built-in secrets, and decide whether
+  HiFiBerry OS ships with hbfm as the default server.
 - **Owner decisions:** the per-username login limit lets anyone lock a known
   user out for 15 minutes (devices included); rate limits key IPv6 per /128.
 
