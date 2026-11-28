@@ -1,6 +1,6 @@
 # hbfm — design
 
-Date: 2026-11-28. Status: draft, awaiting the owner's approval.
+Date: 2026-11-28. Status: approved by the owner, 2026-11-28.
 
 ## Intent
 
