@@ -760,3 +760,78 @@ async fn store_failure_backs_off_then_fails(pool: PgPool) {
     let st = import::status(&app.db, user).await.unwrap().unwrap();
     assert_eq!((st.pages_done, st.imported), (0, 0));
 }
+
+async fn second_user(app: &TestApp) -> i64 {
+    hbfm::users::find_or_create(
+        &app.db,
+        &ProviderUser {
+            id: 2,
+            email: "b@example.com".into(),
+            name: None,
+            slug: Some("bob".into()),
+        },
+        "bob",
+    )
+    .await
+    .unwrap()
+    .id
+}
+
+async fn wait_for_calls(app: &TestApp, n: usize, within: std::time::Duration) -> Instant {
+    let began = Instant::now();
+    while app.lastfm.calls().len() < n {
+        assert!(began.elapsed() < within, "no Last.fm call {n}");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    Instant::now()
+}
+
+/// A rate-limit answer applies to the API key, so the whole worker pauses,
+/// not just the job that got it; that job keeps its own retry time.
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn rate_limit_pauses_the_whole_worker(pool: PgPool) {
+    let (app, alice) = setup(pool).await;
+    let bob = second_user(&app).await;
+    app.lastfm.set_plays(history_of(&app, 10));
+    app.lastfm.fail_next(LastfmError::RateLimited);
+    start(&app, alice, "rj").await;
+    start(&app, bob, "rj2").await;
+    let shutdown = CancellationToken::new();
+    let worker = tokio::spawn(import::run_paced(
+        app.state.clone(),
+        shutdown.clone(),
+        std::time::Duration::from_millis(1500),
+    ));
+    let limited = wait_for_calls(&app, 1, std::time::Duration::from_secs(5)).await;
+    // Without the pause, bob's due job would be fetched 200 ms later.
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    assert_eq!(
+        app.lastfm.calls().len(),
+        1,
+        "worker went on during the pause"
+    );
+    let resumed = wait_for_calls(&app, 2, std::time::Duration::from_secs(5)).await;
+    assert!(resumed - limited >= std::time::Duration::from_millis(1400));
+    shutdown.cancel();
+    worker.await.unwrap();
+    let j = job(&app, alice).await;
+    assert_eq!((j.status.as_str(), j.attempts), ("running", 0));
+    assert_eq!(j.retry_at, Some(now(&app) + Duration::seconds(60)));
+}
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn rate_limit_pause_ends_on_cancel(pool: PgPool) {
+    let (app, user) = setup(pool).await;
+    app.lastfm.set_plays(history_of(&app, 10));
+    app.lastfm.fail_next(LastfmError::RateLimited);
+    start(&app, user, "rj").await;
+    let shutdown = CancellationToken::new();
+    let worker = tokio::spawn(import::run(app.state.clone(), shutdown.clone()));
+    wait_for_calls(&app, 1, std::time::Duration::from_secs(5)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    shutdown.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(1), worker)
+        .await
+        .expect("worker stops when cancelled during the pause")
+        .unwrap();
+}

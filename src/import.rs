@@ -218,13 +218,28 @@ async fn fetch(
     }
 }
 
+/// What one step did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// No job was due.
+    Idle,
+    Worked,
+    /// Last.fm answered "rate limit exceeded"; the limit is per API key, so
+    /// the worker as a whole should pause.
+    RateLimited,
+}
+
 /// Do one unit of import work; `true` if there was any.
 pub async fn step(state: &AppState) -> anyhow::Result<bool> {
+    Ok(step_outcome(state).await? != Outcome::Idle)
+}
+
+async fn step_outcome(state: &AppState) -> anyhow::Result<Outcome> {
     let Some(lastfm) = state.lastfm.as_deref() else {
-        return Ok(false);
+        return Ok(Outcome::Idle);
     };
     let Some(job) = claim(&state.db, state.clock.now()).await? else {
-        return Ok(false);
+        return Ok(Outcome::Idle);
     };
     let until_uts = job
         .until_uts
@@ -238,10 +253,15 @@ pub async fn step(state: &AppState) -> anyhow::Result<bool> {
         },
         Err(e) => Some(Failure::Lastfm(e)),
     };
+    let rate_limited = matches!(failure, Some(Failure::Lastfm(LastfmError::RateLimited)));
     if let Some(failure) = failure {
         record_failure(state, &job, failure).await?;
     }
-    Ok(true)
+    Ok(if rate_limited {
+        Outcome::RateLimited
+    } else {
+        Outcome::Worked
+    })
 }
 
 enum Failure {
@@ -456,25 +476,45 @@ impl LastfmSource for Throttled {
 }
 
 /// The import worker: runs steps until `shutdown` is cancelled, at most
-/// 5 Last.fm requests per second, pausing 2 s whenever nothing is due.
-pub async fn run(mut state: AppState, shutdown: CancellationToken) {
+/// 5 Last.fm requests per second, pausing 2 s whenever nothing is due and
+/// 60 s after Last.fm says the rate limit is exceeded.
+pub async fn run(state: AppState, shutdown: CancellationToken) {
+    run_paced(
+        state,
+        shutdown,
+        StdDuration::from_secs(RATE_LIMIT_WAIT_SECS as u64),
+    )
+    .await
+}
+
+/// `run` with the pause after a rate-limit answer given; for tests.
+pub async fn run_paced(
+    mut state: AppState,
+    shutdown: CancellationToken,
+    rate_limit_pause: StdDuration,
+) {
     let Some(inner) = state.lastfm.take() else {
         return;
     };
     state.lastfm = Some(Arc::new(Throttled::new(inner, MIN_REQUEST_INTERVAL)));
     tracing::info!("import worker started");
     while !shutdown.is_cancelled() {
-        let busy = match step(&state).await {
-            Ok(busy) => busy,
+        let pause = match step_outcome(&state).await {
+            Ok(Outcome::Worked) => None,
+            Ok(Outcome::Idle) => Some(IDLE_SLEEP),
+            Ok(Outcome::RateLimited) => {
+                tracing::info!("Last.fm rate limit reached; import worker pauses");
+                Some(rate_limit_pause)
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "import step failed");
-                false
+                Some(IDLE_SLEEP)
             }
         };
-        if !busy {
+        if let Some(pause) = pause {
             tokio::select! {
                 _ = shutdown.cancelled() => break,
-                _ = tokio::time::sleep(IDLE_SLEEP) => {}
+                _ = tokio::time::sleep(pause) => {}
             }
         }
     }
