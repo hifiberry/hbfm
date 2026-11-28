@@ -429,3 +429,69 @@ async fn anonymise_twice_is_ok(pool: PgPool) {
             .unwrap();
     assert_eq!(first, second);
 }
+
+/// An import page write locks the job row and then (inserting scrobbles)
+/// the user row; anonymising must take them in the same order, or the two
+/// deadlock.
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn anonymise_locks_in_the_import_order(pool: PgPool) {
+    let (app, uid) = setup(pool).await;
+    import::start(&app.db, &*app.clock, uid, "rj")
+        .await
+        .unwrap();
+
+    // What write_page does first: lock the job row.
+    let mut writer = app.db.begin().await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    sqlx::query("SELECT id FROM import_jobs WHERE user_id = $1 FOR UPDATE")
+        .bind(uid)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+
+    let state = app.state.clone();
+    let deleting = tokio::spawn(async move { anonymise(&state, uid).await });
+    // Wait until anonymise is blocked on a lock.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+        if waiting > 0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "anonymise never waited"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // Then insert a play, which locks the user row (foreign key).
+    sqlx::query(
+        "INSERT INTO scrobbles (user_id, played_at, artist, track, source, artist_norm, track_norm)
+         VALUES ($1, now(), 'A', 't', 'import', 'a', 't')",
+    )
+    .bind(uid)
+    .execute(&mut *writer)
+    .await
+    .expect("the page write must not deadlock with anonymise");
+    writer.commit().await.unwrap();
+    deleting.await.unwrap().unwrap();
+
+    let r: Row = sqlx::query_as(
+        "SELECT provider_user_id, username, email, display_name, deleted_at FROM users WHERE id = $1",
+    )
+    .bind(uid)
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    assert!(r.deleted_at.is_some());
+}

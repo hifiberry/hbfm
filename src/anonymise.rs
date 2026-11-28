@@ -38,6 +38,14 @@ async fn anonymise_checked(
 ) -> anyhow::Result<bool> {
     let now = state.clock.now();
     let mut tx = state.db.begin().await?;
+    // Lock order: the import job first, then the user. An import page write
+    // locks its job row and then, inserting scrobbles and loves, takes a key
+    // share lock on the user row through the foreign key. Locking the user
+    // first here would deadlock against it.
+    sqlx::query("SELECT id FROM import_jobs WHERE user_id = $1 FOR UPDATE")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
     let row: Option<Marks> = sqlx::query_as(
         "SELECT deleted_at, missing_since, deletion_notice_sent_at FROM users
          WHERE id = $1 FOR UPDATE",
