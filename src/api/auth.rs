@@ -25,7 +25,8 @@ fn db_error(e: sqlx::Error) -> ApiError {
 }
 
 /// Approve a token for a user (the web approval page). Approval is recorded
-/// by setting `auth_tokens.user_id`.
+/// by setting `auth_tokens.user_id`; a token already approved by another user
+/// cannot be taken over and counts as unknown.
 pub async fn approve_token(
     db: &PgPool,
     clock: &dyn Clock,
@@ -44,12 +45,15 @@ pub async fn approve_token(
     if clock.now() - created_at > Duration::minutes(TOKEN_LIFETIME_MINUTES) {
         return Err(ApproveError::Expired);
     }
-    let r = sqlx::query("UPDATE auth_tokens SET user_id = $2 WHERE token = $1")
-        .bind(token)
-        .bind(user_id)
-        .execute(db)
-        .await
-        .map_err(|_| ApproveError::Db)?;
+    let r = sqlx::query(
+        "UPDATE auth_tokens SET user_id = $2
+         WHERE token = $1 AND (user_id IS NULL OR user_id = $2)",
+    )
+    .bind(token)
+    .bind(user_id)
+    .execute(db)
+    .await
+    .map_err(|_| ApproveError::Db)?;
     if r.rows_affected() == 0 {
         return Err(ApproveError::Unknown);
     }

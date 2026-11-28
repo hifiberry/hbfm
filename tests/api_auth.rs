@@ -373,3 +373,24 @@ async fn session_user_database_error_is_8_not_9(pool: PgPool) {
     app.db.close().await;
     assert_eq!(auth::session_user(&state, "any").await.unwrap_err().code, 8);
 }
+
+#[sqlx::test(migrator = "hbfm::MIGRATOR")]
+async fn token_approved_by_one_user_cannot_be_taken_over(pool: PgPool) {
+    let (app, key, secret) = setup(pool).await;
+    let alice = new_user(&app, 1, "a@example.com", "alice").await;
+    let bob = new_user(&app, 2, "b@example.com", "bob").await;
+    let t = token(&app, &key).await;
+    auth::approve_token(&app.db, &*app.clock, &t, alice.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        auth::approve_token(&app.db, &*app.clock, &t, bob.id).await,
+        Err(auth::ApproveError::Unknown)
+    );
+    // The same user approving again is harmless.
+    auth::approve_token(&app.db, &*app.clock, &t, alice.id)
+        .await
+        .unwrap();
+    let v = get_session(&app, &key, &secret, &t).await;
+    assert_eq!(v["session"]["name"], "alice", "{v}");
+}
