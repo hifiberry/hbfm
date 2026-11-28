@@ -94,23 +94,71 @@ async fn serve() -> anyhow::Result<()> {
         lastfm,
         mailer,
     };
-    // Cancelled on shutdown once graceful shutdown is wired up.
+    // Cancelled on SIGTERM or Ctrl-C: stops the background tasks and starts
+    // the graceful shutdown of the HTTP server.
     let shutdown = tokio_util::sync::CancellationToken::new();
+    let mut tasks = Vec::new();
     if state.lastfm.is_some() {
-        tokio::spawn(hbfm::import::run(state.clone(), shutdown.clone()));
+        tasks.push(tokio::spawn(hbfm::import::run(
+            state.clone(),
+            shutdown.clone(),
+        )));
     } else {
         tracing::info!("HBFM_LASTFM_API_KEY is not set; importing from Last.fm is disabled");
     }
-    tokio::spawn(hbfm::maintenance::run_daily(
+    tasks.push(tokio::spawn(hbfm::maintenance::run_daily(
         state.clone(),
         shutdown.clone(),
-    ));
+    )));
+    tokio::spawn({
+        let shutdown = shutdown.clone();
+        async move {
+            wait_for_signal().await;
+            tracing::info!("shutting down");
+            shutdown.cancel();
+        }
+    });
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!("listening on {}", listener.local_addr()?);
     axum::serve(
         listener,
         hbfm::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
+    .with_graceful_shutdown(shutdown.clone().cancelled_owned())
     .await?;
+    // Also stop the tasks if the server ended on its own.
+    shutdown.cancel();
+    let joined = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        futures_util::future::join_all(tasks),
+    )
+    .await;
+    if joined.is_err() {
+        tracing::warn!("background tasks did not stop within 10 s; exiting anyway");
+    }
     Ok(())
+}
+
+/// Resolves on SIGTERM or Ctrl-C.
+async fn wait_for_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = term.recv() => {}
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+            }
+            Err(e) => {
+                tracing::warn!("cannot listen for SIGTERM: {e}");
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

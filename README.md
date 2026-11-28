@@ -70,3 +70,8 @@ A client asks `auth.getToken`, sends the user to
 `<base_url>/api/auth/?api_key=<key>&token=<token>`, where they sign in and
 approve the connection, and then calls `auth.getSession` to obtain its
 session key.
+
+## Deployment
+
+A container image, a compose file with PostgreSQL, a backup script and the
+reverse proxy requirements are described in [deploy/README.md](deploy/README.md).
