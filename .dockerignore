@@ -2,3 +2,4 @@ target/
 .env
 .git
 .superpowers/
+deploy/hbfm.env
