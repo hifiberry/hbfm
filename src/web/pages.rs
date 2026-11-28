@@ -563,3 +563,135 @@ pub async fn revoke_session(
         }
     }
 }
+
+#[derive(Template)]
+#[template(path = "import.html")]
+struct ImportPage<'a> {
+    username: &'a str,
+    available: bool,
+    refresh: bool,
+    retry: bool,
+    loved_note: bool,
+    status_line: Option<String>,
+    job_error: Option<String>,
+    form_error: Option<&'a str>,
+    prefill: &'a str,
+}
+
+fn import_unavailable(username: &str, status: StatusCode) -> Response {
+    render(
+        status,
+        ImportPage {
+            username,
+            available: false,
+            refresh: false,
+            retry: false,
+            loved_note: false,
+            status_line: None,
+            job_error: None,
+            form_error: None,
+            prefill: "",
+        },
+    )
+}
+
+async fn import_view(
+    state: &AppState,
+    http: StatusCode,
+    user: &users::User,
+    form_error: Option<&str>,
+    prefill: Option<&str>,
+) -> Response {
+    let job = match crate::import::status(&state.db, user.id).await {
+        Ok(j) => j,
+        Err(e) => {
+            tracing::warn!("could not load import status: {e}");
+            return unavailable();
+        }
+    };
+    let name = |j: &crate::import::JobStatus| j.lastfm_username.clone().unwrap_or_default();
+    let mut page = ImportPage {
+        username: &user.username,
+        available: true,
+        refresh: false,
+        retry: false,
+        loved_note: false,
+        status_line: None,
+        job_error: None,
+        form_error,
+        prefill: prefill.unwrap_or(""),
+    };
+    let last_name;
+    if let Some(j) = &job {
+        last_name = name(j);
+        match j.status.as_str() {
+            "queued" | "running" => {
+                page.refresh = true;
+                page.status_line = Some(match j.total_pages {
+                    Some(total) => format!(
+                        "Importing {last_name}: page {} of {total}, {} plays so far.",
+                        j.pages_done, j.imported
+                    ),
+                    None => format!("Importing {last_name}: starting\u{2026}"),
+                });
+            }
+            "done" => {
+                page.loved_note = true;
+                page.status_line = Some(format!("Imported {} plays from {last_name}.", j.imported));
+            }
+            "failed" => {
+                page.retry = true;
+                page.job_error = j.error.clone();
+                if prefill.is_none() {
+                    page.prefill = &last_name;
+                }
+            }
+            _ => {}
+        }
+    }
+    render(http, page)
+}
+
+pub async fn import_page(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+) -> Response {
+    if state.lastfm.is_none() {
+        return import_unavailable(&user.username, StatusCode::OK);
+    }
+    import_view(&state, StatusCode::OK, &user, None, None).await
+}
+
+#[derive(Deserialize)]
+pub struct ImportForm {
+    #[serde(default)]
+    lastfm_username: String,
+}
+
+pub async fn import_start(
+    State(state): State<AppState>,
+    _origin: session::SameOrigin,
+    CurrentUser(user): CurrentUser,
+    Form(form): Form<ImportForm>,
+) -> Response {
+    if state.lastfm.is_none() {
+        return import_unavailable(&user.username, StatusCode::SERVICE_UNAVAILABLE);
+    }
+    match crate::import::start(&state.db, &*state.clock, user.id, &form.lastfm_username).await {
+        Ok(()) => Redirect::to("/account/import").into_response(),
+        Err(e) if e.downcast_ref::<crate::import::ImportError>().is_some() => {
+            import_view(
+                &state,
+                StatusCode::BAD_REQUEST,
+                &user,
+                Some("That is not a valid Last.fm username."),
+                Some(&form.lastfm_username),
+            )
+            .await
+        }
+        Err(e) => {
+            tracing::warn!("could not start import: {e}");
+            unavailable()
+        }
+    }
+}

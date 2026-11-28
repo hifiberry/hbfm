@@ -17,6 +17,10 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(pages::history))
         .route("/account", get(pages::account))
+        .route(
+            "/account/import",
+            get(pages::import_page).post(pages::import_start),
+        )
         .route("/account/username", post(pages::change_username))
         .route("/account/sessions/{id}/revoke", post(pages::revoke_session))
         .route("/login", get(pages::login_form).post(pages::login))
