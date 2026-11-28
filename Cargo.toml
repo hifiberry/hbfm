@@ -1,0 +1,23 @@
+[package]
+name = "hbfm"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "hbfm"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hbfm"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+chrono = "0.4.45"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "chrono", "migrate", "macros"] }
+tokio = { version = "1.54.1", features = ["full"] }
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+tower = { version = "0.5.3", features = ["util"] }

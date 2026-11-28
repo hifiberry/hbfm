@@ -1,0 +1,31 @@
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use sqlx::PgPool;
+
+use crate::cache::Caches;
+use crate::config::Config;
+use crate::login::LoginProvider;
+use crate::nowplaying::NowPlaying;
+
+pub trait Clock: Send + Sync {
+    fn now(&self) -> DateTime<Utc>;
+}
+
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: PgPool,
+    pub config: Arc<Config>,
+    pub clock: Arc<dyn Clock>,
+    pub login: Arc<dyn LoginProvider>,
+    pub caches: Caches,
+    pub now_playing: NowPlaying,
+}
