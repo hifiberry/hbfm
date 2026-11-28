@@ -313,3 +313,23 @@ pub async fn history(
     }
     query.fetch_all(db).await
 }
+
+/// The first page of a user's history (no search, no cursor), cached until
+/// that user's next stored scrobble, love or unlove (`Caches::forget_history_head`).
+/// Now playing is not part of it.
+pub async fn history_head(
+    db: &PgPool,
+    caches: &crate::cache::Caches,
+    user_id: i64,
+    limit: i64,
+) -> Result<std::sync::Arc<Vec<HistoryRow>>, sqlx::Error> {
+    if let Some(rows) = caches.history_head(user_id).await {
+        if rows.len() as i64 <= limit {
+            return Ok(rows);
+        }
+    }
+    let ticket = caches.ticket();
+    let rows = history(db, user_id, None, None, limit).await?;
+    caches.put_history_head(ticket, user_id, rows.clone()).await;
+    Ok(std::sync::Arc::new(rows))
+}

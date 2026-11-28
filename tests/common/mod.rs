@@ -92,6 +92,7 @@ pub struct TestApp {
     pub clock: Arc<ManualClock>,
     pub login: Arc<FakeLogin>,
     pub now_playing: NowPlaying,
+    pub caches: Caches,
 }
 
 pub fn test_config() -> Config {
@@ -113,12 +114,13 @@ impl TestApp {
         ));
         let login = Arc::new(FakeLogin::default());
         let now_playing = NowPlaying::default();
+        let caches = Caches::default();
         let state = AppState {
             db: pool.clone(),
             config: Arc::new(test_config()),
             clock: clock.clone(),
             login: login.clone(),
-            caches: Caches::default(),
+            caches: caches.clone(),
             now_playing: now_playing.clone(),
         };
         TestApp {
@@ -127,6 +129,7 @@ impl TestApp {
             clock,
             login,
             now_playing,
+            caches,
         }
     }
 

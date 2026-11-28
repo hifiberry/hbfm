@@ -23,7 +23,10 @@ async fn main() -> anyhow::Result<()> {
         ["app", "block", key] => {
             let db = connect().await?;
             if hbfm::apps::block(&db, key).await? {
-                println!("blocked");
+                println!(
+                    "blocked. A running server keeps serving this key from its cache until the \
+entry expires (up to 10 minutes)."
+                );
                 Ok(())
             } else {
                 anyhow::bail!("no application with that api_key")

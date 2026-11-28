@@ -149,7 +149,7 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Respon
         return status.into_response();
     }
     if let Some(id) = session::cookie_id(&headers) {
-        if let Err(e) = session::delete(&state.db, &id).await {
+        if let Err(e) = session::delete(&state.db, &state.caches, &id).await {
             tracing::warn!("could not delete web session: {e}");
         }
     }
@@ -308,8 +308,14 @@ pub async fn history(
     let q = query.q.trim();
     let q_opt = (!q.is_empty()).then_some(q);
     let before = parse_cursor(&query.before);
-    let mut rows = match scrobbles::history(&state.db, user.id, before, q_opt, PAGE_SIZE + 1).await
-    {
+    let found = if before.is_none() && q_opt.is_none() {
+        scrobbles::history_head(&state.db, &state.caches, user.id, PAGE_SIZE + 1)
+            .await
+            .map(|rows| rows.as_ref().clone())
+    } else {
+        scrobbles::history(&state.db, user.id, before, q_opt, PAGE_SIZE + 1).await
+    };
+    let mut rows = match found {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!("could not load history: {e}");
@@ -473,6 +479,7 @@ pub async fn change_username(
         // The account vanished after the session lookup: treat as logged out.
         Ok(0) => Redirect::to("/login").into_response(),
         Ok(_) => {
+            state.caches.forget_user_sessions(user.id).await;
             let notice = if cleaned == form.username {
                 format!("Your username is now {cleaned}.")
             } else {
@@ -514,7 +521,10 @@ pub async fn revoke_session(
         .execute(&state.db)
         .await;
     match deleted {
-        Ok(r) if r.rows_affected() == 1 => Redirect::to("/account").into_response(),
+        Ok(r) if r.rows_affected() == 1 => {
+            state.caches.forget_api_session(&key).await;
+            Redirect::to("/account").into_response()
+        }
         Ok(_) => error_page(StatusCode::NOT_FOUND, "No such connected device."),
         Err(e) => {
             tracing::warn!("could not revoke session: {e}");

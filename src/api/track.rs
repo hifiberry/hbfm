@@ -178,6 +178,9 @@ pub async fn scrobble(call: &Call<'_>) -> MethodResult {
         nodes.push(scrobble_node(e, verdict));
     }
     tx.commit().await.map_err(db_error)?;
+    if accepted > 0 {
+        call.state.caches.forget_history_head(user.id).await;
+    }
 
     // A scrobble of what the user is playing ends the now-playing state.
     if let Some(np) = call.state.now_playing.get(user.id, now).await {
@@ -260,6 +263,7 @@ pub async fn love(call: &Call<'_>) -> MethodResult {
     )
     .await
     .map_err(db_error)?;
+    call.state.caches.forget_history_head(user.id).await;
     Ok(Node::elem("lfm-empty", vec![]))
 }
 
@@ -270,6 +274,7 @@ pub async fn unlove(call: &Call<'_>) -> MethodResult {
     scrobbles::unlove(&call.state.db, user.id, &artist, &track)
         .await
         .map_err(db_error)?;
+    call.state.caches.forget_history_head(user.id).await;
     Ok(Node::elem("lfm-empty", vec![]))
 }
 

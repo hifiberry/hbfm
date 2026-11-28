@@ -363,6 +363,8 @@ async fn session_user_unknown_deleted_and_last_used(pool: PgPool) {
         .execute(&app.db)
         .await
         .unwrap();
+    // Anonymisation drops the user's cached sessions (see `Caches`).
+    state.caches.forget_user_sessions(user.id).await;
     assert_eq!(auth::session_user(&state, &sk).await.unwrap_err().code, 9);
 }
 

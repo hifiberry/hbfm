@@ -18,14 +18,15 @@ fn db_error(_: sqlx::Error) -> ApiError {
 
 /// Look up an application by API key, recording unknown keys (without a
 /// secret). Blocked keys give error 26, an empty key error 10.
-pub async fn resolve(
-    db: &PgPool,
-    _caches: &Caches,
-    api_key: &str,
-) -> Result<Application, ApiError> {
+pub async fn resolve(db: &PgPool, caches: &Caches, api_key: &str) -> Result<Application, ApiError> {
     if api_key.is_empty() {
         return Err(ApiError::new(10));
     }
+    if let Some(app) = caches.app(api_key).await {
+        return Ok(app);
+    }
+    let ticket = caches.ticket();
+    caches.count_apps_query();
     sqlx::query("INSERT INTO applications (api_key) VALUES ($1) ON CONFLICT (api_key) DO NOTHING")
         .bind(api_key)
         .execute(db)
@@ -41,6 +42,7 @@ pub async fn resolve(
     if app.blocked {
         return Err(ApiError::new(26));
     }
+    caches.put_app(ticket, app.clone()).await;
     Ok(app)
 }
 
@@ -68,4 +70,12 @@ pub async fn block(db: &PgPool, api_key: &str) -> anyhow::Result<bool> {
         .execute(db)
         .await?;
     Ok(r.rows_affected() > 0)
+}
+
+/// Block an API key from inside the running server: the key is refused on
+/// the very next request.
+pub async fn block_in_process(db: &PgPool, caches: &Caches, api_key: &str) -> anyhow::Result<bool> {
+    let found = block(db, api_key).await?;
+    caches.forget_app(api_key).await;
+    Ok(found)
 }

@@ -9,6 +9,7 @@ use chrono::{DateTime, Duration, Utc};
 use sqlx::PgPool;
 
 use crate::apps::random_hex;
+use crate::cache::Caches;
 use crate::config::Config;
 use crate::state::AppState;
 use crate::users::User;
@@ -35,11 +36,14 @@ pub async fn create(db: &PgPool, user_id: i64, now: DateTime<Utc>) -> Result<Str
     Ok(id)
 }
 
-pub async fn delete(db: &PgPool, id: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM web_sessions WHERE id = $1")
+pub async fn delete(db: &PgPool, caches: &Caches, id: &str) -> Result<(), sqlx::Error> {
+    let r = sqlx::query("DELETE FROM web_sessions WHERE id = $1")
         .bind(id)
         .execute(db)
-        .await?;
+        .await;
+    // Even when the delete failed, never serve the session again.
+    caches.forget_web_session(id).await;
+    r?;
     Ok(())
 }
 
@@ -83,20 +87,42 @@ pub fn clear_cookie(config: &Config) -> String {
     )
 }
 
-/// The user behind a valid, unexpired session cookie.
+/// The user behind a valid, unexpired session cookie. Cached for five
+/// minutes; the session's own expiry is still checked on every hit.
 pub async fn lookup(state: &AppState, headers: &HeaderMap) -> Option<User> {
     let id = cookie_id(headers)?;
-    sqlx::query_as(
-        "SELECT u.id, u.username, u.email, u.display_name
-         FROM web_sessions s JOIN users u ON u.id = s.user_id
-         WHERE s.id = $1 AND s.expires_at > $2 AND u.deleted_at IS NULL",
-    )
-    .bind(id)
-    .bind(state.clock.now())
-    .fetch_optional(&state.db)
-    .await
-    .ok()
-    .flatten()
+    let now = state.clock.now();
+    if let Some((user, expires_at)) = state.caches.web_session(&id).await {
+        return (expires_at > now).then_some(user);
+    }
+    let ticket = state.caches.ticket();
+    let (user, expires_at): (User, DateTime<Utc>) = {
+        let row: (i64, String, Option<String>, Option<String>, DateTime<Utc>) = sqlx::query_as(
+            "SELECT u.id, u.username, u.email, u.display_name, s.expires_at
+             FROM web_sessions s JOIN users u ON u.id = s.user_id
+             WHERE s.id = $1 AND s.expires_at > $2 AND u.deleted_at IS NULL",
+        )
+        .bind(&id)
+        .bind(now)
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten()?;
+        (
+            User {
+                id: row.0,
+                username: row.1,
+                email: row.2,
+                display_name: row.3,
+            },
+            row.4,
+        )
+    };
+    state
+        .caches
+        .put_web_session(ticket, &id, user.clone(), expires_at)
+        .await;
+    Some(user)
 }
 
 impl FromRequestParts<AppState> for CurrentUser {

@@ -95,7 +95,28 @@ where
 
 /// Resolve a session key to its user and record the use. An unknown key, or
 /// one whose user is deleted, is error 9; a database failure is error 8.
+/// Cached for ten minutes; `last_used_at` is written at most once a minute
+/// per key (the first use after start always writes).
 pub async fn session_user(state: &AppState, sk: &str) -> Result<User, ApiError> {
+    let now = state.clock.now();
+    let caches = &state.caches;
+    if let Some(user) = caches.api_session(sk).await {
+        if caches.last_used_due(sk, now).await {
+            let r = sqlx::query("UPDATE api_sessions SET last_used_at = $2 WHERE session_key = $1")
+                .bind(sk)
+                .bind(now)
+                .execute(&state.db)
+                .await
+                .map_err(db_error)?;
+            if r.rows_affected() == 0 {
+                // Revoked behind the cache's back.
+                caches.forget_api_session(sk).await;
+                return Err(ApiError::new(9));
+            }
+        }
+        return Ok(user);
+    }
+    let ticket = caches.ticket();
     let user: Option<User> = sqlx::query_as(
         "UPDATE api_sessions s SET last_used_at = $2
          FROM users u
@@ -103,11 +124,14 @@ pub async fn session_user(state: &AppState, sk: &str) -> Result<User, ApiError> 
          RETURNING u.id, u.username, u.email, u.display_name",
     )
     .bind(sk)
-    .bind(state.clock.now())
+    .bind(now)
     .fetch_optional(&state.db)
     .await
     .map_err(db_error)?;
-    user.ok_or_else(|| ApiError::new(9))
+    let user = user.ok_or_else(|| ApiError::new(9))?;
+    caches.last_used_due(sk, now).await;
+    caches.put_api_session(ticket, sk, user.clone()).await;
+    Ok(user)
 }
 
 fn session_node(username: &str, key: &str) -> Node {
