@@ -1,14 +1,8 @@
 # TODO
 
-## Decide the scope and stack
+## Verify Last.fm's free API still serves user history
 
-Repository is initialised; nothing is designed yet. Still open:
-
-- which part of Last.fm is replaced — scrobble ingestion only, or also
-  history, statistics, recommendations, artist/track metadata
-- whether to speak the Last.fm / Audioscrobbler 2.0 API (and/or the
-  ListenBrainz API) so existing clients and audiocontrol's Last.fm plugin work
-  unchanged
-- language and storage
-
-Resume by brainstorming the design and writing it to `doc/`.
+The import design (docs/superpowers/specs/2026-11-28-hbfm-design.md, *Import
+from Last.fm*) assumes `user.getRecentTracks` and `user.getLovedTracks` are
+still free to call with HiFiBerry's API key. Check with one request before
+the import is planned in detail.
