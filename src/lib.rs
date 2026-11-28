@@ -6,6 +6,7 @@ pub mod login;
 pub mod nowplaying;
 pub mod state;
 pub mod users;
+pub mod web;
 
 use axum::{
     extract::State,
@@ -24,6 +25,7 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/2.0/", api_route())
         .route("/2.0", api_route())
+        .merge(web::routes())
         .with_state(state)
 }
 
