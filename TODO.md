@@ -15,8 +15,8 @@ the service goes live:
   and logs no query strings, and a daily cron for `deploy/backup.sh`. Steps
   are in `deploy/README.md`.
 - **audiocontrol:** the server setting (`api_root`, `auth_url` in
-  services.lastfm) is in hifiberry/acr#57, awaiting review and merge. Still
-  open: register its key (`hbfm app add audiocontrol`), put that key in the
+  services.lastfm) is merged in hifiberry/acr#57 and ships with the next acr
+  release. Still open: register its key (`hbfm app add audiocontrol`), put that key in the
   `action_plugins` lastfm entry or the built-in secrets, and decide whether
   HiFiBerry OS ships with hbfm as the default server.
 - **Owner decisions:** the per-username login limit lets anyone lock a known
